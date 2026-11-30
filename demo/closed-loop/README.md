@@ -1,57 +1,57 @@
-# Closed-loop proof of concept: sense, decide, actuate, verify
+# Three-witness radio bench
 
-This demo closes the loop across real hardware for the first time: an SDR senses
-the spectrum, a decision is made from the sensed value, the operator actuates the
-mesh, and the SDR senses again to confirm the change took effect. It is the
-physical proof of concept behind the Phase 6 vision, where sensed occupancy
-proposes a configuration change (see [the roadmap](../../docs/roadmap.md) and
-[the doctrine](../../docs/design/doctrine.md)).
+Can a second operator connect a declared preset change to a measurable change on the air? This experiment compares the model's time-on-air for a fixed frame, the radio's channel utilization, and the strongest frequency bin observed by a separate receiver. It also checks the starting preset again after restoration. The two-cluster test already measures delivery during normal operation before and after management-cluster deletion. This bench answers a different question.
 
-## What it is, and what it is not
+## Replay without hardware
 
-It **is** a demonstration that the two halves of NephMesh, the operator that
-reconciles a real Meshtastic node and the SDR that senses the RF environment, can
-be joined into a control loop on one bench.
-
-It is **not** autonomous operation. The policy is one fixed threshold, it makes a
-single decision, actuates once, verifies, and restores. Autonomous, standing
-actuation is deliberately gated behind the signed-autonomy and safety-kernel work
-(ADR 0002); nothing here self-drives, and the loop is hand-run. The SDR is
-receive-only; the only transmit is application-layer Meshtastic text on a
-license-free band, from the operator's own node.
-
-## The loop
-
-1. **Sense.** Run an integrated `hackrf_sweep` on the sensor host while the mesh
-   is on the air, and reduce it with `nephmeshctl spectrum` to the band's peak
-   power and peak frequency.
-2. **Decide.** If the peak power is above a threshold, the mesh's channel is
-   treated as active, and the policy is to relocate it (a preset change that
-   moves the channel slot). Otherwise, hold.
-3. **Actuate.** The operator's reconcile loop (`reconcile-demo`) applies the new
-   modem preset to the physical node: apply the drift, wait out the reboot,
-   re-verify to `Ready`.
-4. **Verify.** Sense again; the mesh's transmission should now appear at a
-   different frequency, confirming the actuation took effect and that the sensor
-   sees it.
-5. **Restore.** Return the node to its original preset.
-
-## Running it
-
-Needs, on this machine, the `nephmeshctl` and `reconcile-demo` binaries (built
-from `operators/meshtastic-operator`), a Meshtastic CLI, and the config export
-helper; and on the sensor host, `hackrf_sweep`. Configure with environment
-variables (see the defaults at the top of `run.sh`) and run:
+From the repository root, with Go and Python 3 on the path:
 
 ```sh
-export SENSOR_SSH="user@linux-usb-host"
-export COM_PORT="COMn"
-export EXPORTER="python /path/to/operators/meshtastic-operator/hack/mesh-export.py"
-# ... plus the binary paths; see run.sh
+tools=$(mktemp -d)
+(cd operators/meshtastic-operator && go build -o "$tools/bench-report" ./cmd/bench-report)
+export BENCH_REPORT="$tools/bench-report"
+sh demo/closed-loop/run.sh --replay demo/closed-loop/testdata/replay
+```
+
+The checked-in inputs are **synthetic**. CI exercises the report and failure paths. Example output:
+
+```text
+before LONG_FAST: 559.1 ms/40-byte frame, 1.00% channel utilization, peak -20.0 dB at 906.500 MHz
+after LONG_MODERATE: 1642.5 ms/40-byte frame, 3.00% channel utilization, peak -20.0 dB at 903.500 MHz
+Three witnesses agree. Starting preset verified on the same radio.
+```
+
+## Capture on an owned bench
+
+Use the local serial handheld and a separate Linux host with a receive-only HackRF, `hackrf_sweep`, GNU `timeout` and batch-mode SSH. The handheld sends six test messages during each sweep and temporarily changes preset. Choose an authorized bench with an agreed traffic window. Install the repo's Meshtastic Python CLI dependencies in the Python environment used by the exporter. [Bench setup](../../docs/guides/spectrum-validation.md)
+
+1. Record the Git revision and firmware version. Copy the example intent to a local file, then review the initial and target presets, region, band, expected 1 MHz bin centers and minimum active peak. Derive expected bins independently from the site's configured channels. The example uses the historical US bench. Preset, region and channel selection affect the radio frequency. [Meshtastic radio settings](https://meshtastic.org/docs/overview/radio-settings/)
+2. Build the binaries and set the paths and device names. The exporter uses the reconcile tool's whitespace-separated argument convention. Use paths without spaces for its executable and script.
+3. Run the capture. Keep gain, antenna placement, bin width and offered traffic comparable. Record background activity and the telemetry sampling interval alongside the capture. If the baseline is quiet, the script records that outcome and leaves the preset alone.
+4. Preserve the directory printed at startup, including the effective `intent.json`, before/after sweep CSVs, three device exports, timestamped traffic submissions, and apply/restore logs. A successful submission records a CLI call. Independent packet reception is a separate measurement. Replay the directory with the first command above. Keep the raw directory private. Device exports can contain owner names, node identifiers, broker settings and channel fingerprints. Publish a sanitized report with the bench conditions.
+
+```sh
+# Continue in the shell used for replay.
+(cd operators/meshtastic-operator && go build -o "$tools/reconcile-demo" ./cmd/reconcile-demo)
+export RECONCILE_DEMO="$tools/reconcile-demo"
+export EXPORTER="python3 $PWD/operators/meshtastic-operator/hack/mesh-export.py"
+export SENSOR_SSH="user@sensor-host"
+export COM_PORT="/dev/serial/by-id/your-handheld"
+export BENCH_INTENT="/path/to/reviewed-intent.json"
 sh demo/closed-loop/run.sh
 ```
 
-## Captured run
+The supported sweep range defaults to 902 through 928 MHz. Set `FREQ_MIN` and `FREQ_MAX` in MHz for another declared band. Existing `BAND`, `BUSY_PRESET`, `HOLD_PRESET` and `THRESHOLD_DBM` overrides are recorded in the effective intent. The threshold is relative receiver power in dB. Set `CAPTURE_PARENT` to an existing directory to choose where new captures are kept.
+
+## How to interpret a result
+
+- **Model.** The repository calculates time-on-air with the same 40-byte frame size for both presets. This predicts the direction of an airtime change at equal offered load. It is an estimate for that frame size.
+- **Device.** A fresh export supplies the local node identity, region, preset and `channelUtilization`. The report requires utilization to move in the modeled direction. Zero is a valid reading. Missing telemetry, an unchanged reading or an opposite change cannot establish agreement. Channel utilization includes other channel users and can lag the configuration change. [Meshtastic telemetry](https://meshtastic.org/docs/configuration/module/telemetry/)
+- **Receiver.** Each sweep must cover both declared bin centers. The unique strongest bin in the measured band must exceed the declared threshold and move to the expected bin. Sweep CSV contains frequency bins and received power. A peak alone cannot identify a transmitter or measure packet airtime. [HackRF sweep output fields](https://hackrf.readthedocs.io/en/latest/hackrf_tools.html#output-fields)
+
+A failed application or second acquisition still triggers restoration. Restore failures return a failing exit status and leave the local evidence available for recovery. A completed verdict requires a fresh readback of the original preset and region on the same node. Fresh physical acceptance and any release promotion are tracked in [issue #47](https://github.com/blisspixel/NephMesh/issues/47).
+
+## Historical physical capture
 
 The following is a real run on the bench (2026-08-09), a HackRF Pro on the
 Linux USB host sensing, and a Meshtastic handheld actuated by the operator over
@@ -79,9 +79,5 @@ after actuation, ism-915-us peak is at 903.500 MHz (was 906.500 MHz)
 converged: node <handheld-id>, config in sync, Ready=true
 ```
 
-The decision was driven by the sensed peak, the actuation went through the
-operator's real reconcile loop (validating modem-preset round-trip on a physical
-board), and the verify step confirmed the mesh moved frequency, exactly the
-behavior the closed loop needs, with the node's own telemetry and the external
-sensor agreeing. The remaining distance to Phase 6 is not mechanism, which this
-shows works, but the safety envelope (ADR 0002) that would let it run unattended.
+
+The August transcript predates the replay format. Its summary is preserved here as historical evidence.

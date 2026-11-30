@@ -78,6 +78,12 @@ jobs:
         run: go vet ./...
       - name: Test with the race detector
         run: go test -race ./...
+      - name: Exercise bench capture and replay with synthetic data
+        run: |
+          export BENCH_REPORT="$RUNNER_TEMP/bench-report" PYTHONDONTWRITEBYTECODE=1
+          go build -o "$BENCH_REPORT" ./cmd/bench-report
+          python3 ../../demo/closed-loop/test_capture.py
+          sh ../../demo/closed-loop/run.sh --replay ../../demo/closed-loop/testdata/replay
       - name: Vulnerability scan
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.10.0

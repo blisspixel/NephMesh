@@ -1,0 +1,9 @@
+# Synthetic device export
+nodeId: "!00000001"
+config:
+  lora:
+    region: US
+    usePreset: true
+    modemPreset: LONG_MODERATE
+deviceMetrics:
+  channelUtilization: 3.0

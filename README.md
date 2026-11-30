@@ -49,8 +49,10 @@ region=US mqtt_enabled=True site_broker=True primary_uplink=True
 | `nephmeshctl plan` / [`nephmesh-mcp`](docs/guides/agent-interface.md) | Report-only `CommunicationIntent` (renderable, not "objectives met") |
 | [`demo/resilience`](demo/resilience/) | Measured control-plane independence and airtime-commons collapse on a UDP-sim mesh |
 | [`demo/meshtoad-gateway`](demo/meshtoad-gateway/) | Two-radio LoRa text, channels, role. Needs owned hardware and `SENSOR_SSH` |
-| [`demo/closed-loop`](demo/closed-loop/) | Hand-run three-witness: intent, reconcile, SDR peak move. Not autonomy |
+| [`demo/closed-loop`](demo/closed-loop/) | Offline evidence replay and a human-run radio bench with verified restoration |
 | [`demo/edge-advisor`](demo/edge-advisor/) | Report-only local-model advice. The model never actuates |
+
+**Next priority:** repeat the physical radio bench. The demo on `main` checks whether modeled airtime, the radio's reported channel utilization and the SDR peak agree after a preset change. CI exercises synthetic evidence. The hardware gate requires a fresh run and verified restoration. [Replay the example](demo/closed-loop/) · [Physical acceptance criteria](https://github.com/blisspixel/NephMesh/issues/47)
 
 Held frozen: `CommunicationIntent` actuation, an enforceable `ChannelBudget`, a second radio driver, Phases 6 and 7. Hardware applies on the bench used `reconcile-demo` (TCP or serial), not an in-cluster `MeshtasticNode` with `connection.serial`. The deployed operator's wired transport is TCP 4403.
 

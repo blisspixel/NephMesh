@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 
 ## [Unreleased]
 
+- The three-witness bench retains its inputs for offline replay and checks modeled airtime, radio telemetry, the expected SDR peak and device restoration. CI covers synthetic evidence and failure handling. A fresh physical capture is tracked in [#47](https://github.com/blisspixel/NephMesh/issues/47).
+
 ## [0.3.1] - 2026-11-29
 
 ### Added
