@@ -1,0 +1,9 @@
+{
+  "band": "ism-915-us",
+  "region": "US",
+  "beforePreset": "LONG_FAST",
+  "afterPreset": "LONG_MODERATE",
+  "beforePeakHz": 906500000,
+  "afterPeakHz": 903500000,
+  "minimumPeakDb": -35
+}
