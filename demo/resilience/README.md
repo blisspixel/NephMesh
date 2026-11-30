@@ -1,11 +1,6 @@
 # Resilience harness: measure that the mesh keeps delivering
 
-The README stakes NephMesh on a claim it never actually measured: that the mesh
-routes around loss and keeps carrying traffic even when the management plane, and
-the site running it, are gone. This harness turns that adjective into a number. It
-stands up a multi-node Meshtastic mesh with no radios, originates traffic, and
-measures delivery ratio and latency, so a perturbation (a killed node, a killed
-management plane, a congested channel) can be shown to change the number or not.
+The harness measures how many messages reach each receiver when a management component disappears or the offered load changes.
 
 Everything here is hardware-free and receive-only in spirit: the nodes are
 `meshtasticd` in simulated-radio mode, and they mesh over the firmware's real UDP
@@ -25,10 +20,7 @@ the harness the exact separation NephMesh claims in the field:
 - **Management plane:** each node's TCP API (4403) stays free for the operator to
   configure it.
 
-Because the data plane does not depend on the management plane, the
-control-plane-independence test is real rather than circular: configure the fleet
-through the operator, then remove the operator (and the cluster, and the host), and
-the UDP mesh keeps delivering.
+The probes send through one node and observe receipts through the other nodes. The management client can disappear while the probes continue to run.
 
 ## Run it
 
@@ -72,20 +64,53 @@ Two gotchas the scripts encode, both learned the hard way:
 - On Git Bash, `MSYS_NO_PATHCONV=1` is required so an in-container path argument
   (`-d /var/lib/meshtasticd`) is not rewritten into a Windows path.
 
-## Control-plane independence, demonstrated
+## Deleting the management cluster
 
-The README's load-bearing claim is that NephMesh is a management layer, not a
-runtime dependency: the mesh keeps carrying traffic even when the cluster and its
-site are gone. `independence.sh` shows it with a number rather than asserting it.
+Run from the repository root with Docker, kind, kubectl, Go and jq. Use Linux containers.
+The first run pulls the pinned kind, simulator and operator images.
+
+```sh
+sh demo/resilience/two-cluster.sh
+```
+
+Two kind clusters share access to two simulated radios on a private Docker bridge.
+In the management cluster, `reconcile-demo` uses the operator's reconcile loop to
+give each radio its own owner. A fresh API connection reads back both owner names
+and the UDP setting after each simulator reboots. In the workload cluster, the
+probe sends eight numbered messages from the first radio to the second, then
+eight in reverse. It repeats both probes after kind has deleted the management
+cluster and Docker reports zero remaining nodes for that cluster.
+
+Captured on Linux with Kubernetes 1.37.0 and kind 0.33.0:
+
+```text
+Site 1 owner and UDP transport verified after reboot.
+Site 2 owner and UDP transport verified after reboot.
+before forward: 8/8 delivered
+before reverse: 8/8 delivered
+Management cluster deleted. Starting fresh probes on the workload cluster.
+after forward: 8/8 delivered
+after reverse: 8/8 delivered
+Both radios and the workload observer survived. Delivery was 16/16 in each phase.
+```
+
+The script fails on a missing delivery in either direction, an incomplete probe,
+a radio replacement or restart during measurement, or a change of observer pod.
+It creates a private kubeconfig and cleans up its clusters, radios, anonymous
+volumes and bridge on exit. The Docker host stays up during deletion. This test
+measures delivery in two windows on a simulated link. Physical site loss, delivery
+during the deletion interval, and multi-site Porch fan-out remain separate questions.
+
+## Removing the management container
 
 ```sh
 sh demo/resilience/independence.sh
 ```
 
-It brings up the mesh, has the operator's real reconcile loop (the same `Converge`
-state machine the controller runs) configure a node over its API, measures delivery
-while destroying the management plane mid-run, and reduces the log to a before/after
-verdict with `nephmeshctl resilience`.
+This Docker-only experiment runs the operator's `Converge` loop inside a disposable
+container, changes the owner of one simulated node, and verifies convergence after
+reboot. It then removes the management container during a probe and compares delivery
+before and after removal with `nephmeshctl resilience`.
 
 Captured run (2026-08-10):
 
@@ -105,13 +130,7 @@ control-plane-independence report (receivers: sim2, sim3)
   verdict: mesh kept delivering across the perturbation (management plane gone, traffic unaffected)
 ```
 
-The operator genuinely managed the node (it applied drift, the device rebooted, and
-it re-verified to `Ready`), and the mesh delivered 100% both before and after the
-management plane was destroyed. Honest reading: because the data plane (UDP
-multicast) never depended on the operator, this operationalizes the claim, turning
-it from asserted into shown, rather than uncovering a hidden dependency. That is
-exactly what the roadmap asks for: until it runs, "resilient" is asserted, not
-shown.
+Each of the two receivers contributed 12 expected deliveries per phase. The Docker host, simulated nodes, and probe stayed up throughout this run.
 
 The verdict logic is pure and unit-tested (`internal/resilience`, exposed as
 `nephmeshctl resilience -at <perturbation-time> -f <probe-log>`): it splits the
@@ -173,12 +192,6 @@ Scope, restated: the mesh is flat, UDP multicast stands in for the LoRa RF link
 (the sim firmware models time-on-air, which is why offered load maps to real
 delivery), the sense in sim is the app-layer delivery/airtime signal while on
 hardware the SDR senses the RF cause, and nothing transmits over the air.
-
-## What is next
-
-The safety-kernel slice (ADR 0002) that lets an adaptation like this run with no
-human inside a signed envelope, the self-adapting fabric earned honestly. Until
-then, every adaptation here is report-only and human-gated.
 
 ## Honest scope
 

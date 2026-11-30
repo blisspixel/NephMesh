@@ -4,6 +4,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-11-29
+
+### Added
+
+- A [two-cluster resilience test](demo/resilience/#deleting-the-management-cluster) provisions two simulated radios, verifies their settings after reboot, and compares bidirectional delivery before and after deleting the management cluster. The workload cluster observed 16/16 deliveries in each window. The existing packages CI job runs the same test.
+- The release includes the signed operator archive and Sigstore bundle used in 0.3.0.
+
 ## [0.3.0] - 2026-11-27
 
 ### Added

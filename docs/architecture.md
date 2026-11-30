@@ -22,7 +22,7 @@ Current lab shape, not a required topology: a Windows (or other) dev PC holds a 
 
 ## Topology
 
-Target shape, not the deployed tree. What exists today is a single-cluster kind path, TCP reconcile against `meshtasticd` (sim or a USB-SPI gateway on a Linux host), `reconcile-demo` for serial, and a replay-first `spectrum-exporter` package. Porch, Config Sync, in-cluster USB, and a `spectrum-sensor` pod are still open.
+The diagram shows the target topology. Stock Porch has published a reviewed gateway package on kind. The operator reconciles over TCP, `reconcile-demo` also supports serial, and `spectrum-exporter` can replay a recorded sweep. Cross-cluster GitOps, in-cluster USB, and a live spectrum-sensor pod remain open. [Porch deployment capture](guides/porch-registration.md#captured-result)
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
