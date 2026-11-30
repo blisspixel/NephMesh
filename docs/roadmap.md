@@ -56,7 +56,7 @@ Phases 6 and 7 are not 1.0 gates: the closed loop and the cellular leg are resea
 
 ## What comes next
 
-Reviewed 2026-11-27 for release 0.3.0.
+Reviewed 2026-11-29 for release 0.3.1.
 
 This list is the source of "what do I do tomorrow." The longer Order of operations below is the lifetime spine. When the two disagree, this list wins. Stages already done (channels on hardware) stay checked there; they are not next.
 
@@ -64,9 +64,10 @@ The flagship config surface is proven on sim and on owned hardware (TCP gateway 
 
 Release 0.2.7 delivered the signed operator image. Release 0.3.0 verified the single-cluster Porch lifecycle and read back the configured simulator after reboot. See the [Porch capture](guides/porch-registration.md#captured-result).
 
-1. **Two-cluster control-plane independence** (uniqueness). `demo/resilience` already showed 100% delivery after destroying the management plane on a UDP-multicast sim mesh. The load-bearing remainder is two kind (or kind plus an SBC) clusters: delete the management cluster, MDR unchanged. This is the claim a 5G NF package cannot make.
-2. **One scripted three-witness capture** (uniqueness) from the repo: intent change, reconcile, SDR peak move, with the airtime model, radio telemetry, and sweep agreeing. The substance ran by hand on 2026-08-09 (peak moved 906.5 to 903.5 MHz, then restored). The gap is a stranger-runnable script with no baked-in lab addresses.
-3. **Controller status updates.** The API and operator now use Kubernetes v0.37.3 and controller-runtime v0.25.3. Server-side apply for status remains open. The operator already detects MQTT password-only rotation and avoids repeat channel writes when stock `--export-config` omits the channel inventory.
+Release 0.3.1 verified the two-cluster simulation. Both radios kept their boot identities and delivered 8/8 messages in each direction before and after deletion of the management cluster. [Runbook and capture](../demo/resilience/#deleting-the-management-cluster)
+
+1. **One scripted three-witness capture** (uniqueness) from the repo: intent change, reconcile, SDR peak move, with the airtime model, radio telemetry, and sweep agreeing. The substance ran by hand on 2026-08-09 (peak moved 906.5 to 903.5 MHz, then restored). The gap is a stranger-runnable script with no baked-in lab addresses.
+2. **Controller status updates.** The API and operator now use Kubernetes v0.37.3 and controller-runtime v0.25.3. Server-side apply for status remains open. The operator already detects MQTT password-only rotation and avoids repeat channel writes when stock `--export-config` omits the channel inventory.
 
 Parallel, not next: in-cluster USB device-plugin; Agent Plugins is already a directory wrap (`agent-plugin/`). An enforceable `ChannelBudget` (refuse an oversubscribed fleet) is the distinctive airtime seam; the shipped model is report-only. An admission policy remains future work.
 
@@ -96,8 +97,7 @@ semantics before the Phase 6 closed loop rather than after (ADR 0002).
 
 This changes nothing about what comes next (the list above). It sharpens why
 installability and the two uniqueness proofs come first. Channel and PSK support
-on real hardware is done. The remaining work includes two-cluster
-control-plane independence, a stranger-runnable three-witness
+on real hardware is done. The remaining work includes a stranger-runnable three-witness
 script, then day-2 rotation and an enforced `ChannelBudget`. Ship that before
 expanding surface area. The honest boundaries are stated plainly in the doctrine:
 physics caps the useful envelope at tens to low hundreds of nodes for contingency
@@ -190,12 +190,9 @@ it can be made correct, and most of this is hardware-free.
 7. Mission traffic classes and reserve accounting: protected shares per class, airtime
    debt when an emergency borrows the reserve, and reconfiguration-airtime accounting
    so a remote change budgets its own admin traffic. Design: [traffic classes and degraded modes](plans/contingency-semantics-dtn.md).
-8. Multi-site and the load-bearing resilience proof (Phase 5): a second cluster as a
-   `WorkloadCluster`, `PackageVariantSet` fan-out with per-site specialization, then
-   the control-plane-independence test, bring up both configured sites, delete the
-   entire management cluster, and show message delivery ratio is unchanged. Until that
-   passes, "the control plane is not a runtime dependency" is unproven, and it is the
-   crudest, most important form of management-plane dissolution.
+8. Multi-site deployment (Phase 5) still needs a registered `WorkloadCluster` and
+   `PackageVariantSet` fan-out with per-site specialization. The independent
+   management-cluster deletion test passed on two kind clusters in 0.3.1.
 
 ### Intent-layer frontier (only after the core spine is solid)
 
@@ -292,7 +289,7 @@ when the phases that touch them produce data.
 
 - **Message delivery ratio (MDR) during a simulated outage:** with the carrier path killed, the fraction of messages sent that are received across the mesh. The failover demos report a number, not "it worked."
 - **Time to failover:** wall-clock from carrier loss to the first message delivered over the mesh path.
-- **Control-plane independence:** the mesh's MDR must not change when the Kubernetes control plane is killed. This is the load-bearing claim, that the control plane provisions but is not a runtime dependency, and it gets its own validation: bring up a configured mesh, delete the entire management cluster, and show messages keep delivering. Until that test passes, "resilient" is unproven. A first hardware-free demonstration landed 2026-08-10 (`demo/resilience/independence.sh`, MDR unchanged across a killed management plane); see "What comes next" item 3.
+- **Control-plane independence.** Measure delivery on a provisioned mesh before and after deleting its management cluster. The workload cluster observed 16/16 deliveries in each window on a private simulated link. The two radios stayed on the Docker host. [Two-cluster capture](../demo/resilience/#deleting-the-management-cluster)
 - **Airtime-commons survival:** the shared channel has a finite airtime budget; offering traffic beyond it collapses MDR, and admission control (pacing offered load back within the budget) restores it. Demonstrated hardware-free 2026-08-10 (`demo/resilience/survival.sh`): baseline (within budget) 100%, degraded (over budget) 50%, adapted (paced back) recovered, reduced to a per-phase verdict by the pure, tested `internal/resilience.ReducePhases`. It grounds the airtime model against measured delivery (the over-budget verdict is authoritative) and records the honest finding that the recovery lever in the sim is admission control, not a preset change (the per-node send rate is capped by a firmware broadcast cadence, not the PHY airtime).
 
 These metrics become gate criteria for Phases 6 and 7 and appear in the 1.0 definition below.
@@ -354,7 +351,7 @@ Goal: the Phase 1 workload becomes a proper Nephio-consumable catalog (the Phase
 
 ## Phase 4: The Meshtastic operator ($0)
 
-Goal: true reconciliation instead of one-shot config jobs. The most broadly useful deliverable: no Meshtastic Kubernetes operator exists today.
+Goal: reconcile each node continuously. The shipped Meshtastic operator observes the device, applies only drift, and verifies the result after reboot.
 
 - [x] `MeshtasticNode` CRD: region, role, modem preset, channels (PSKs via `secretKeyRef`), MQTT module, owner, plus a `connection` oneof (tcp/serial/viaGateway) enforced by a CEL rule, open-string enums for firmware-churn tolerance, and status conditions. Lives in the `api/` Go module (`mesh.nephmesh.io/v1alpha1`); builds, vets, and tests clean (hand-written logic at 100% coverage), with a generated CRD and a `go` CI job
 - [x] Controller reconcile loop (`operators/meshtastic-operator`): a non-blocking, reboot-aware state machine (export live config, diff against spec, apply only drift, mark RebootPending, re-verify after the device returns) driven by `RequeueAfter` so the worker never blocks. A CLI-backed device client execs the Meshtastic CLI; the core is fully unit-tested against an in-memory fake and a fake Kubernetes client, every package above the 80% floor (the pure config and reconcile logic near 100%), all hardware-free
@@ -376,7 +373,7 @@ Goal: more than one site, managed from one place.
 - [ ] The Pi or Orange Pi becomes a second k3s cluster, registered as a `WorkloadCluster` on the management cluster
 - [ ] `PackageVariantSet` fan-out over `WorkloadCluster` labels (for example `nephmesh.io/site-type: mesh-edge`) with per-site specialization
 - [ ] Demo: one Git commit configures both sites; each site runs its own gateway (and sensor where hardware is attached)
-- [ ] Control-plane-independence validation (the load-bearing resilience claim): with both sites configured and messaging, delete the entire management cluster and show message delivery ratio is unchanged. Proves the control plane provisions but is not a runtime dependency
+- [x] Delete the management cluster after provisioning two simulated site radios. Delivery remained 16/16 across two directions in each measurement window. The workload cluster and both simulated radios survived. [Reproduce the test](../demo/resilience/#deleting-the-management-cluster)
 
 ## Phase 6: Closed-loop spectrum-aware automation ($0)
 

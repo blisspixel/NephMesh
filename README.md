@@ -12,19 +12,30 @@ NephMesh provisions public channels and private group channels. A private channe
 
 Declare in Git: *"edge site X shall run a mesh gateway on channel preset Y, bridge it to MQTT, prefer cellular when available, and report spectrum occupancy."* The system makes it so, keeps it so, and feeds sensed RF conditions back into the intent loop. The scope is radio systems broadly, not one product:
 
-- **LoRa mesh, starting with [Meshtastic](https://meshtastic.org)** as the first driver, because it has the most complete programmable control surface. The abstraction is meant to widen to other LoRa ecosystems (LoRaWAN, other mesh firmwares) over time. No Meshtastic Kubernetes operator (a CRD plus a continuous observe-diff-reconcile loop) exists today (last verified 2026-08-13). The operational cousin is [MeshMonitor](https://meshmonitor.org/): a live dashboard with Helm, remote admin, and automation. It is not Git-declared desired state, not an airtime admission gate, and not a spectrum witness. Building the first reconcile operator is the most broadly useful near-term deliverable, and it doubles as the reference for what a radio "driver" looks like here.
+- **LoRa mesh** is the first driver. The shipped Meshtastic operator compares a node with its declared `MeshtasticNode` configuration, applies drift over TCP, and reads the device again after reboot. Other LoRa ecosystems could add drivers behind the same interface. [Operator runbook](docs/guides/operations.md)
 - **Software defined radio** (the HackRF Pro and cheaper receivers) as a co-equal pillar, not a mesh accessory: containerized, fleet-managed spectrum sensing today, with room for a much larger SDR possibility space later. Receive-only by default.
 - Later, a **lightweight 5G core** with a simulated RAN as the cellular leg of a hybrid failover fabric.
 
 The through-line is a radio-agnostic intent model: any radio with a control surface worth reconciling can become a driver. Our research found every pairwise combination of these ideas in the wild, but not this specific intersection: desired-state KRM for a decentralized ISM mesh, commodity-SDR evidence that is not the mesh talking about itself, and an airtime quota, with the cluster optional at runtime. See the [gap analysis](docs/research/prior-art-and-lab.md) and the [landscape synthesis](docs/research/resilient-comms-landscape.md). Closest cousins: [Reticulum](https://reticulum.network) (crypto-native mesh, a candidate driver), MeshMonitor (live Meshtastic fleet UI), OpenAirInterface's Nephio packages (the catalog pattern, for 5G NFs that die with the cluster), and [INA-Infra](https://arxiv.org/html/2410.09765) (Nephio plus USRP-class SDR). Whether any of it deserves to exist is part of what the experiment is for.
 
-One thing to be clear about up front, because it is easy to misread: the Kubernetes control plane is not in the field. It provisions and manages the mesh from a powered site; the deployed Meshtastic nodes run autonomously once configured and keep carrying traffic even if the cluster, and the site running it, are gone. NephMesh is a management layer, not a runtime dependency of the mesh. In PACE terms (Primary, Alternate, Contingency, Emergency), it prepares and maintains the contingency tier before you need it.
+The Kubernetes control plane runs at a powered site. It provisions field nodes ahead of a loss of service. Once configured, the nodes exchange messages directly. The [resilience harness](demo/resilience/) measures which parts of the system can disappear while messages still arrive.
 
 The accurate framing of the value, and the honest limits, is "desired-state management for resilient radio fleets, with spectrum awareness and hybrid contingency," not "Meshtastic with Kubernetes." Physics caps the useful envelope at tens to low hundreds of nodes carrying low-bandwidth contingency traffic, and the audience is organized-operator resilience rather than a single hobbyist with five nodes. Where the project would grow if the core earns it, and why the core comes first, is written up as a design direction in the [doctrine](docs/design/doctrine.md); most of it is deliberately not built yet.
 
 ## Status
 
-Pre-alpha. In [release 0.3.0](https://github.com/blisspixel/NephMesh/releases/tag/v0.3.0), stock Porch published an approved gateway package on kind. The simulator rebooted, and a separate client read back its region and cluster-local MQTT settings. [Reproduce the Porch install](docs/guides/porch-registration.md) or [install the signed operator image](docs/guides/operations.md#install).
+Pre-alpha. In [release 0.3.1](https://github.com/blisspixel/NephMesh/releases/tag/v0.3.1), a workload cluster measured delivery between two simulated radios before and after deletion of their management cluster.
+
+```text
+before forward: 8/8 delivered
+before reverse: 8/8 delivered
+after forward: 8/8 delivered
+after reverse: 8/8 delivered
+```
+
+[Reproduce the two-cluster measurement](demo/resilience/#deleting-the-management-cluster).
+
+In 0.3.0, stock Porch published an approved gateway package on kind. The simulator rebooted, and a separate client read back its region and cluster-local MQTT settings. [Reproduce the Porch install](docs/guides/porch-registration.md) or [install the signed operator image](docs/guides/operations.md#install).
 
 ```console
 $ kubectl -n site1-mesh logs porch-readback

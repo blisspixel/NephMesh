@@ -87,6 +87,15 @@ jobs:
           kubectl apply -f "$work/0-packagevariants.yaml" -f "$work/0-packagevariantsets.yaml"
           kubectl wait --for=condition=Established crd/packagevariants.config.porch.kpt.dev crd/packagevariantsets.config.porch.kpt.dev
           kubectl apply --dry-run=server --validate=strict -f packages/examples/
+          "$work/kind" delete cluster --name porch-schema
+          echo "$work" >> "$GITHUB_PATH"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: operators/meshtastic-operator/go.mod
+          cache-dependency-path: operators/meshtastic-operator/go.sum
+      - name: Measure simulated delivery across management cluster deletion
+        timeout-minutes: 18
+        run: sh demo/resilience/two-cluster.sh
 
   dco:
     # Dependabot commits carry no Signed-off-by; its PRs are exempt.
