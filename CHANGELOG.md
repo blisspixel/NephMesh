@@ -4,6 +4,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 
 ## [Unreleased]
 
+### Security
+
+- `MeshtasticNode` status now tracks referenced Secret metadata (`lastAppliedMQTTPasswordRef`, `lastBoundSecretsRef`) rather than digests derived from Secret values, and clears legacy status hash fields on reconcile.
+
+### Fixed
+
+- Bound `--info` fallback parsing to the local node's JSON object so neighbor airtime telemetry cannot populate missing local metrics.
+- Report `ConfigInSync=False` while channel-only drift is being applied and rebooted.
+- Set `deletionPolicy: Retain` explicitly in compiled `CommunicationIntent` proposals so status reconciliation is idempotent against Kubernetes structural defaulting.
+- Skip reading `mqtt.passwordSecretRef` when `spec.mqtt.enabled` is false so disabling MQTT succeeds even after the unused Secret is removed.
+
 - The three-witness bench retains its inputs for offline replay and checks modeled airtime, radio telemetry, the expected SDR peak and device restoration. CI covers synthetic evidence and failure handling. A fresh physical capture is tracked in [#47](https://github.com/blisspixel/NephMesh/issues/47).
 
 ## [0.3.1] - 2026-11-29

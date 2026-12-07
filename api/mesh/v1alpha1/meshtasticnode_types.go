@@ -228,18 +228,29 @@ type MeshtasticNodeStatus struct {
 	// forever, which protects against a desired field the device never echoes.
 	// +optional
 	ApplyAttempts int32 `json:"applyAttempts,omitempty"`
-	// lastAppliedMQTTPasswordHash is the SHA-256 hex of the broker password last
-	// written to the device. The device never echoes the password, so this is
-	// how a Secret-only rotation is detected. It is a hash, not the password.
+	// lastAppliedMQTTPasswordHash is deprecated and always cleared by the
+	// controller. Superseded by lastAppliedMQTTPasswordRef.
 	// +optional
 	LastAppliedMQTTPasswordHash string `json:"lastAppliedMQTTPasswordHash,omitempty"`
-	// lastBoundSecretsHash is a fingerprint of the resolved Secret-backed
-	// desired state (MQTT password and channel PSKs) last evaluated. Secret
-	// data is not part of metadata.generation, so this is how a Secret-only
-	// change resets the apply bound on a Degraded node. It is a hash, not
-	// secret material.
+	// lastBoundSecretsHash is deprecated and always cleared by the controller.
+	// Superseded by lastBoundSecretsRef.
 	// +optional
 	LastBoundSecretsHash string `json:"lastBoundSecretsHash,omitempty"`
+	// lastAppliedMQTTPasswordRef is an opaque reference derived solely from
+	// Secret object metadata (namespace, name, key, UID, and resourceVersion)
+	// for the broker password last written to the device. The device never
+	// echoes the password, so this detects Secret-only rotations without
+	// deriving any status value from secret material.
+	// +optional
+	LastAppliedMQTTPasswordRef string `json:"lastAppliedMQTTPasswordRef,omitempty"`
+	// lastBoundSecretsRef is an opaque digest derived solely from referenced
+	// Secret object metadata (UID and resourceVersion) and non-secret channel
+	// declarations last evaluated. Secret data is not part of
+	// metadata.generation, so this resets the apply bound on a Degraded node
+	// after a Secret update without deriving any status value from secret
+	// material.
+	// +optional
+	LastBoundSecretsRef string `json:"lastBoundSecretsRef,omitempty"`
 }
 
 // +kubebuilder:object:root=true

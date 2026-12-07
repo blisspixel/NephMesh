@@ -363,3 +363,19 @@ func TestInfoPropagatesError(t *testing.T) {
 	_, err := c.Info(context.Background())
 	assert.ErrorIs(t, err, ErrUnreachable)
 }
+
+func TestParseInfoDoesNotLeakNeighborMetricsWhenLocalOmitsThem(t *testing.T) {
+	outNoMetrics := `My info: { "user": { "id": "!aabbccdd" } }
+Nodes in mesh: { "!aabbccdd": { "num": 1, "user": { "longName": "local \"}\"" } }, "!01020304": { "deviceMetrics": { "channelUtilization": 40.0, "airUtilTx": 20.0 } } }`
+	info := parseInfo(outNoMetrics)
+	assert.Equal(t, "!aabbccdd", info.NodeID)
+	assert.Nil(t, info.ChannelUtilization, "neighbor channelUtilization must not bleed into local node")
+	assert.Nil(t, info.AirUtilTx, "neighbor airUtilTx must not bleed into local node")
+
+	outPartial := `My info: { "user": { "id": "!aabbccdd" } }
+Nodes in mesh: { "!aabbccdd": { "deviceMetrics": { "channelUtilization": 12.5 } }, "!01020304": { "deviceMetrics": { "channelUtilization": 40.0, "airUtilTx": 20.0 } } }`
+	partial := parseInfo(outPartial)
+	require.NotNil(t, partial.ChannelUtilization)
+	assert.Equal(t, 12.5, *partial.ChannelUtilization)
+	assert.Nil(t, partial.AirUtilTx, "neighbor airUtilTx must not fill missing local field")
+}

@@ -18,8 +18,13 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,7 +32,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"time"
 
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -39,7 +43,6 @@ import (
 	"github.com/blisspixel/nephmesh/operators/meshtastic-operator/internal/config"
 	"github.com/blisspixel/nephmesh/operators/meshtastic-operator/internal/device"
 	"github.com/blisspixel/nephmesh/operators/meshtastic-operator/internal/reconcile"
-	"github.com/blisspixel/nephmesh/operators/meshtastic-operator/internal/secret"
 )
 
 func testScheme(t *testing.T) *runtime.Scheme {
@@ -168,10 +171,11 @@ func TestSecretChangeRetriesAfterDegraded(t *testing.T) {
 			LocalObjectReference: corev1.LocalObjectReference{Name: "broker"}, Key: "password",
 		},
 	}
-	oldDesired := config.BuildDesired(node.Spec, "10.0.0.5", secret.New("old-secret"))
-	node.Status.LastBoundSecretsHash = config.SecretsFingerprint(config.WriteOnlyPasswordHash(oldDesired), nil)
+	node.Status.LastBoundSecretsRef = config.BoundSecretsRef(config.SecretBinding{
+		Namespace: "default", Name: "broker", Key: "password", UID: "uid-1", ResourceVersion: "1",
+	}, nil)
 	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "broker", Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: "broker", Namespace: "default", UID: "uid-1", ResourceVersion: "2"},
 		Data:       map[string][]byte{"password": []byte("new-secret")},
 	}
 	live := desiredUS()
@@ -438,7 +442,9 @@ func TestPasswordRotationPersistsHash(t *testing.T) {
 	require.NoError(t, err)
 	var got meshv1alpha1.MeshtasticNode
 	require.NoError(t, c.Get(context.Background(), request().NamespacedName, &got))
-	assert.NotEmpty(t, got.Status.LastAppliedMQTTPasswordHash, "the applied password hash is persisted")
+	assert.NotEmpty(t, got.Status.LastAppliedMQTTPasswordRef, "the applied password ref is persisted")
+	assert.Empty(t, got.Status.LastAppliedMQTTPasswordHash, "legacy password hash must remain cleared")
+	assert.Empty(t, got.Status.LastBoundSecretsHash, "legacy bound secrets hash must remain cleared")
 	assert.Equal(t, 1, fakeDev.Applies, "a password-only rotation must write the device")
 	assert.True(t, meta.IsStatusConditionTrue(got.Status.Conditions, meshv1alpha1.ConditionRebootPending))
 
@@ -446,6 +452,20 @@ func TestPasswordRotationPersistsHash(t *testing.T) {
 	_, err = r.Reconcile(context.Background(), request())
 	require.NoError(t, err)
 	assert.Equal(t, 1, fakeDev.Applies, "an unchanged password is not reapplied")
+
+	// Rotating only the Secret triggers exactly one new apply.
+	var currentSec corev1.Secret
+	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Namespace: "default", Name: "broker"}, &currentSec))
+	currentSec.Data["password"] = []byte("rotated-secret-2")
+	require.NoError(t, c.Update(context.Background(), &currentSec))
+	_, err = r.Reconcile(context.Background(), request())
+	require.NoError(t, err)
+	assert.Equal(t, 2, fakeDev.Applies, "rotating only the Secret must trigger exactly one apply")
+
+	// Reconciling again after rotation does not reapply.
+	_, err = r.Reconcile(context.Background(), request())
+	require.NoError(t, err)
+	assert.Equal(t, 2, fakeDev.Applies, "after rotation settles, no further apply occurs")
 }
 
 func TestReconcileEmptyChannelSecretIsRefused(t *testing.T) {
@@ -619,4 +639,152 @@ func TestReconcileMissingObjectIsNoOp(t *testing.T) {
 	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "gone", Namespace: "default"}})
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, res)
+}
+
+func TestStatusContainsNoHashOfSecretMaterial(t *testing.T) {
+	sentinelPassword := "sentinel-mqtt-password-do-not-hash"
+	sentinelPSK := []byte("0123456789abcdef")
+
+	node := newNode()
+	node.Finalizers = []string{meshv1alpha1.Finalizer}
+	node.Spec.MQTT = &meshv1alpha1.MQTTSpec{
+		Enabled: true, Address: "10.0.0.5",
+		PasswordSecretRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "broker"}, Key: "password",
+		},
+	}
+	node.Spec.Channels = []meshv1alpha1.ChannelSpec{{
+		Index: 1, Name: "ops",
+		PSKSecretRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "ch-psk"}, Key: "psk",
+		},
+	}}
+	pwSec := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "broker", Namespace: "default", UID: "pw-uid-1", ResourceVersion: "10"},
+		Data:       map[string][]byte{"password": []byte(sentinelPassword)},
+	}
+	chSec := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "ch-psk", Namespace: "default", UID: "ch-uid-1", ResourceVersion: "20"},
+		Data:       map[string][]byte{"psk": sentinelPSK},
+	}
+	c := fake.NewClientBuilder().
+		WithScheme(testScheme(t)).
+		WithObjects(node, pwSec, chSec).
+		WithStatusSubresource(&meshv1alpha1.MeshtasticNode{}).
+		Build()
+	fakeDev := device.NewFake(desiredUS(), 0)
+	r := &MeshtasticNodeReconciler{Client: c, Reader: c, NewDevice: func(context.Context, *meshv1alpha1.MeshtasticNode) (device.Client, error) {
+		return fakeDev, nil
+	}}
+
+	for i := 0; i < 3; i++ {
+		_, err := r.Reconcile(context.Background(), request())
+		require.NoError(t, err)
+	}
+
+	var got meshv1alpha1.MeshtasticNode
+	require.NoError(t, c.Get(context.Background(), request().NamespacedName, &got))
+	assert.NotEmpty(t, got.Status.LastAppliedMQTTPasswordRef)
+	assert.NotEmpty(t, got.Status.LastBoundSecretsRef)
+	assert.Empty(t, got.Status.LastAppliedMQTTPasswordHash)
+	assert.Empty(t, got.Status.LastBoundSecretsHash)
+
+	statusJSON, err := json.Marshal(got.Status)
+	require.NoError(t, err)
+	statusText := string(statusJSON)
+
+	pwSum := sha256.Sum256([]byte(sentinelPassword))
+	pskSum := sha256.Sum256(sentinelPSK)
+	legacyFingerprint := sha256.New()
+	_, _ = legacyFingerprint.Write([]byte(hex.EncodeToString(pwSum[:])))
+	_, _ = legacyFingerprint.Write([]byte{0})
+	legacySum := legacyFingerprint.Sum(nil)
+
+	for _, forbidden := range []string{
+		sentinelPassword,
+		hex.EncodeToString(pwSum[:]),
+		base64.StdEncoding.EncodeToString(pwSum[:]),
+		hex.EncodeToString(pskSum[:]),
+		base64.StdEncoding.EncodeToString(pskSum[:]),
+		hex.EncodeToString(legacySum),
+		base64.StdEncoding.EncodeToString(legacySum),
+	} {
+		assert.NotContains(t, statusText, forbidden, "status must never contain secret values or secret-derived SHA-256 digests")
+	}
+}
+
+func TestUpgradeClearsLegacyStatusHashesWithoutRebootLoop(t *testing.T) {
+	node := newNode()
+	node.Finalizers = []string{meshv1alpha1.Finalizer}
+	node.Generation = 1
+	node.Status.ObservedGeneration = 1
+	node.Status.LastAppliedMQTTPasswordHash = "legacy-unsalted-password-sha256"
+	node.Status.LastBoundSecretsHash = "legacy-bound-secrets-sha256"
+	node.Spec.MQTT = &meshv1alpha1.MQTTSpec{
+		Enabled: true, Address: "10.0.0.5",
+		PasswordSecretRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "broker"}, Key: "password",
+		},
+	}
+	sec := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "broker", Namespace: "default", UID: "pw-uid-1", ResourceVersion: "1"},
+		Data:       map[string][]byte{"password": []byte("pw")},
+	}
+	live := desiredUS()
+	live["module_config"] = map[string]any{"mqtt": map[string]any{
+		"enabled": true, "address": "10.0.0.5",
+		"json_enabled": false, "encryption_enabled": false, "tls_enabled": false,
+	}}
+	c := fake.NewClientBuilder().
+		WithScheme(testScheme(t)).
+		WithObjects(node, sec).
+		WithStatusSubresource(&meshv1alpha1.MeshtasticNode{}).
+		Build()
+	fakeDev := device.NewFake(live, 0)
+	r := &MeshtasticNodeReconciler{Client: c, Reader: c, NewDevice: func(context.Context, *meshv1alpha1.MeshtasticNode) (device.Client, error) {
+		return fakeDev, nil
+	}}
+
+	// First reconcile after upgrade: missing new ref applies once and clears legacy fields.
+	_, err := r.Reconcile(context.Background(), request())
+	require.NoError(t, err)
+	var got meshv1alpha1.MeshtasticNode
+	require.NoError(t, c.Get(context.Background(), request().NamespacedName, &got))
+	assert.Empty(t, got.Status.LastAppliedMQTTPasswordHash)
+	assert.Empty(t, got.Status.LastBoundSecretsHash)
+	assert.NotEmpty(t, got.Status.LastAppliedMQTTPasswordRef)
+	assert.NotEmpty(t, got.Status.LastBoundSecretsRef)
+	assert.Equal(t, 1, fakeDev.Applies)
+
+	// Subsequent reconciles converge and do not reboot-loop.
+	for i := 0; i < 3; i++ {
+		_, err = r.Reconcile(context.Background(), request())
+		require.NoError(t, err)
+	}
+	require.NoError(t, c.Get(context.Background(), request().NamespacedName, &got))
+	assert.True(t, meta.IsStatusConditionTrue(got.Status.Conditions, meshv1alpha1.ConditionReady))
+	assert.Equal(t, 1, fakeDev.Applies, "upgraded node must not reboot-loop after clearing legacy hashes")
+}
+
+func TestDisabledMQTTIgnoresMissingPasswordSecret(t *testing.T) {
+	node := newNode()
+	node.Finalizers = []string{meshv1alpha1.Finalizer}
+	node.Spec.MQTT = &meshv1alpha1.MQTTSpec{
+		Enabled: false,
+		PasswordSecretRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "deleted-broker-secret"}, Key: "password",
+		},
+	}
+	fakeDev := device.NewFake(desiredUS(), 0)
+	r, c := reconcilerFor(t, node, func(context.Context, *meshv1alpha1.MeshtasticNode) (device.Client, error) {
+		return fakeDev, nil
+	})
+	_, err := r.Reconcile(context.Background(), request())
+	require.NoError(t, err, "disabled MQTT must not fail when an unused password Secret is missing")
+	assert.Equal(t, 1, fakeDev.Applies)
+
+	var got meshv1alpha1.MeshtasticNode
+	require.NoError(t, c.Get(context.Background(), request().NamespacedName, &got))
+	assert.Empty(t, got.Status.LastAppliedMQTTPasswordRef)
+	assert.True(t, meta.IsStatusConditionTrue(got.Status.Conditions, meshv1alpha1.ConditionRebootPending))
 }

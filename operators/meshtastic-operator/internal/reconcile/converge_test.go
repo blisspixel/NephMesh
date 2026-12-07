@@ -40,7 +40,7 @@ func TestConvergeSurfacesLiveChannels(t *testing.T) {
 	}
 	dev := device.NewFake(live, 0)
 
-	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, State{})
+	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, "", State{})
 	require.NoError(t, err)
 	require.Len(t, out.LiveChannels, 1, "the device's channels are surfaced for the controller to diff")
 	assert.Equal(t, int32(0), out.LiveChannels[0].Index)
@@ -63,10 +63,13 @@ func TestConvergesWithWriteOnlyPasswordAgainstFakeDevice(t *testing.T) {
 	}
 	dev := device.NewFake(map[string]any{}, 1) // starts drifted, reboot window 1
 
+	pwRef := config.SecretVersionRef(config.SecretBinding{
+		Namespace: "default", Name: "broker", Key: "password", UID: "u1", ResourceVersion: "1",
+	})
 	state := State{}
 	var final Outcome
 	for i := 0; i < 6; i++ {
-		out, err := Converge(context.Background(), dev, desired, DesiredChannels{}, state)
+		out, err := Converge(context.Background(), dev, desired, DesiredChannels{}, pwRef, state)
 		require.NoError(t, err)
 		state = out.NextState()
 		if out.Ready {
@@ -96,10 +99,11 @@ func TestConvergesChannelsThroughApplyAndReboot(t *testing.T) {
 	}
 
 	// Step 1: scalar config already matches, so only channels apply, then reboot.
-	out, err := Converge(context.Background(), dev, desiredUS(), chans, State{})
+	out, err := Converge(context.Background(), dev, desiredUS(), chans, "", State{})
 	require.NoError(t, err)
 	assert.True(t, out.RebootPending)
 	assert.False(t, out.Ready)
+	assert.False(t, out.ConfigInSync, "applying channel drift must not report ConfigInSync=true")
 	assert.Equal(t, 1, dev.ChannelApplies, "channels applied once")
 	assert.Equal(t, 0, dev.Applies, "the scalar config was already converged, so it is not reapplied")
 
@@ -107,7 +111,7 @@ func TestConvergesChannelsThroughApplyAndReboot(t *testing.T) {
 	state := out.NextState()
 	var final Outcome
 	for i := 0; i < 5; i++ {
-		out, err = Converge(context.Background(), dev, desiredUS(), chans, state)
+		out, err = Converge(context.Background(), dev, desiredUS(), chans, "", state)
 		require.NoError(t, err)
 		state = out.NextState()
 		if out.Ready {
@@ -146,7 +150,7 @@ func TestConvergePrefersExportIdentityOverInfo(t *testing.T) {
 	live["nodeId"] = "!feed0001"
 	dev := &countingInfoFake{Fake: device.NewFake(live, 0)}
 
-	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, State{})
+	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, "", State{})
 	require.NoError(t, err)
 	assert.Equal(t, "!feed0001", out.Info.NodeID, "identity comes from the export")
 	assert.Zero(t, dev.infoCalls, "no --info fallback when the export carries identity")
@@ -173,7 +177,7 @@ func TestConvergeSurfacesTelemetryWhileDrifted(t *testing.T) {
 	util := 15.0
 	dev.SetInfo(device.Info{NodeID: "!x", ChannelUtilization: &util})
 
-	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, State{})
+	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, "", State{})
 	require.NoError(t, err)
 	assert.False(t, out.Ready, "the device is drifted and applying")
 	require.NotNil(t, out.Info.ChannelUtilization, "telemetry is surfaced while drifted, so the airtime prediction has inputs")
@@ -195,17 +199,22 @@ func TestPasswordOnlyRotationApplies(t *testing.T) {
 		"module_config": map[string]any{"mqtt": map[string]any{"enabled": true, "address": "10.0.0.5"}},
 	}
 	dev := device.NewFake(live, 0)
-	oldHash := config.PSKHash([]byte("previous"))
-	out, err := Converge(context.Background(), dev, desired, DesiredChannels{}, State{MQTTPasswordHash: oldHash})
+	oldRef := config.SecretVersionRef(config.SecretBinding{
+		Namespace: "default", Name: "broker", Key: "password", UID: "u1", ResourceVersion: "1",
+	})
+	newRef := config.SecretVersionRef(config.SecretBinding{
+		Namespace: "default", Name: "broker", Key: "password", UID: "u1", ResourceVersion: "2",
+	})
+	out, err := Converge(context.Background(), dev, desired, DesiredChannels{}, newRef, State{MQTTPasswordRef: oldRef})
 	require.NoError(t, err)
 	assert.True(t, out.RebootPending, "a password-only rotation must apply")
 	assert.Equal(t, 1, dev.Applies)
-	assert.Equal(t, config.WriteOnlyPasswordHash(desired), out.MQTTPasswordHash)
+	assert.Equal(t, newRef, out.MQTTPasswordRef)
 	assert.Contains(t, out.Drift, "module_config.mqtt.password")
 
-	// Same password as last applied: no write.
+	// Same password ref as last applied: no write.
 	dev2 := device.NewFake(live, 0)
-	out2, err := Converge(context.Background(), dev2, desired, DesiredChannels{}, State{MQTTPasswordHash: config.WriteOnlyPasswordHash(desired)})
+	out2, err := Converge(context.Background(), dev2, desired, DesiredChannels{}, newRef, State{MQTTPasswordRef: newRef})
 	require.NoError(t, err)
 	assert.True(t, out2.Ready)
 	assert.Equal(t, 0, dev2.Applies, "an unchanged password is not reapplied")
@@ -216,7 +225,7 @@ func TestUndeclaredActiveSecondaryIsReportedWithoutDeviceWrites(t *testing.T) {
 	live["channels"] = []any{map[string]any{"index": 0}, map[string]any{"index": 3}}
 	dev := device.NewFake(live, 0)
 	for _, desired := range []DesiredChannels{{Compare: []config.ChannelState{{Index: 0}}}, {}} {
-		out, err := Converge(context.Background(), dev, desiredUS(), desired, State{ApplyAttempts: MaxApplyAttempts})
+		out, err := Converge(context.Background(), dev, desiredUS(), desired, "", State{ApplyAttempts: MaxApplyAttempts})
 		require.NoError(t, err)
 		assert.False(t, out.Ready)
 		assert.False(t, out.ConfigInSync)
@@ -229,7 +238,7 @@ func TestUndeclaredActiveSecondaryIsReportedWithoutDeviceWrites(t *testing.T) {
 	assert.Zero(t, dev.ChannelApplies)
 	assert.Zero(t, dev.Reboots)
 
-	out, err := Converge(context.Background(), stubClient{live: desiredUS()}, desiredUS(), DesiredChannels{}, State{})
+	out, err := Converge(context.Background(), stubClient{live: desiredUS()}, desiredUS(), DesiredChannels{}, "", State{})
 	require.NoError(t, err)
 	assert.False(t, out.Ready)
 	assert.True(t, out.ChannelsUnobserved)
@@ -244,7 +253,7 @@ func TestUndeclaredSlotAllowsDeclaredRepairs(t *testing.T) {
 	}
 	prior := State{}
 	for i := 0; i < 4; i++ {
-		out, err := Converge(context.Background(), dev, desiredUS(), chans, prior)
+		out, err := Converge(context.Background(), dev, desiredUS(), chans, "", prior)
 		require.NoError(t, err)
 		assert.False(t, out.Ready)
 		assert.Contains(t, out.Drift, "channel[3].undeclared")
@@ -264,7 +273,7 @@ func TestUnobservedIsNotDegradedByLeftoverAttempts(t *testing.T) {
 		Compare: []config.ChannelState{{Index: 1, Name: "ops", PSKHash: "abc"}},
 		Write:   []device.ChannelWrite{{Index: 1, Name: "ops"}},
 	}
-	out, err := Converge(context.Background(), stubClient{live: desiredUS()}, desiredUS(), chans, State{ApplyAttempts: MaxApplyAttempts})
+	out, err := Converge(context.Background(), stubClient{live: desiredUS()}, desiredUS(), chans, "", State{ApplyAttempts: MaxApplyAttempts})
 	require.NoError(t, err)
 	assert.True(t, out.ChannelsUnobserved)
 	assert.False(t, out.Degraded, "unobserved is not an apply and must not inherit the apply bound")
@@ -274,7 +283,7 @@ func TestDegradedChannelDriftIsNotConfigInSync(t *testing.T) {
 	live := desiredUS()
 	live["channels"] = []any{} // present but empty: declared channels are missing
 	chans := DesiredChannels{Compare: []config.ChannelState{{Index: 1, Name: "ops", PSKHash: "abc"}}}
-	out, err := Converge(context.Background(), stubClient{live: live}, desiredUS(), chans, State{ApplyAttempts: MaxApplyAttempts})
+	out, err := Converge(context.Background(), stubClient{live: live}, desiredUS(), chans, "", State{ApplyAttempts: MaxApplyAttempts})
 	require.NoError(t, err)
 	assert.True(t, out.Degraded)
 	assert.False(t, out.ConfigInSync, "channel-only never-converge must not report config in sync")
@@ -290,7 +299,7 @@ func TestMissingChannelSetDoesNotApply(t *testing.T) {
 	}
 	// Already scalar-converged, no channels key (stock --export-config shape).
 	dev := stubClient{live: desiredUS()}
-	out, err := Converge(context.Background(), dev, desiredUS(), chans, State{})
+	out, err := Converge(context.Background(), dev, desiredUS(), chans, "", State{})
 	require.NoError(t, err)
 	assert.False(t, out.Ready)
 	assert.True(t, out.ChannelsUnobserved)
@@ -299,7 +308,7 @@ func TestMissingChannelSetDoesNotApply(t *testing.T) {
 
 func TestAlreadyConvergedIsReadyWithoutApply(t *testing.T) {
 	dev := device.NewFake(desiredUS(), 0)
-	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, State{})
+	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, "", State{})
 	require.NoError(t, err)
 	assert.True(t, out.Ready)
 	assert.True(t, out.ConfigInSync)
@@ -314,7 +323,7 @@ func TestConvergedWithBlankIdentityIsNotReady(t *testing.T) {
 	// state built on no identity; it requeues as if mid-reboot.
 	dev := device.NewFake(desiredUS(), 0) // converged from desired US
 	dev.SetInfo(device.Info{NodeID: ""})  // the --info fallback also carries no identity
-	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, State{})
+	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, "", State{})
 	require.NoError(t, err)
 	assert.False(t, out.Ready, "no identity must not read as Ready")
 	assert.False(t, out.Reachable)
@@ -323,7 +332,7 @@ func TestConvergedWithBlankIdentityIsNotReady(t *testing.T) {
 
 func TestConvergedResetsApplyAttempts(t *testing.T) {
 	dev := device.NewFake(desiredUS(), 0)
-	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, State{ApplyAttempts: 3})
+	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, "", State{ApplyAttempts: 3})
 	require.NoError(t, err)
 	assert.Equal(t, int32(0), out.ApplyAttempts, "convergence clears the attempt counter")
 }
@@ -334,7 +343,7 @@ func TestDriftedDeviceAppliesOnceThenConvergesAcrossReboot(t *testing.T) {
 	dev := device.NewFake(map[string]any{}, 2)
 
 	// Step 1: drift detected, config applied, reboot pending.
-	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, State{})
+	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, "", State{})
 	require.NoError(t, err)
 	assert.True(t, out.RebootPending)
 	assert.False(t, out.Ready)
@@ -348,7 +357,7 @@ func TestDriftedDeviceAppliesOnceThenConvergesAcrossReboot(t *testing.T) {
 	sawUnreachable := false
 	var final Outcome
 	for i := 0; i < 6; i++ {
-		out, err = Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, state)
+		out, err = Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, "", state)
 		require.NoError(t, err)
 		state = out.NextState()
 		if !out.Reachable {
@@ -376,7 +385,7 @@ func TestApplyLoopIsBoundedThenDegraded(t *testing.T) {
 	var out Outcome
 	var err error
 	for i := 0; i < MaxApplyAttempts+2; i++ {
-		out, err = Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, state)
+		out, err = Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, "", state)
 		require.NoError(t, err)
 		state = out.NextState()
 	}
@@ -388,7 +397,7 @@ func TestApplyLoopIsBoundedThenDegraded(t *testing.T) {
 func TestUnreachablePreservesDegraded(t *testing.T) {
 	dev := device.NewFake(map[string]any{}, 3)
 	_ = dev.Reboot(context.Background())
-	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, State{ApplyAttempts: MaxApplyAttempts})
+	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, "", State{ApplyAttempts: MaxApplyAttempts})
 	require.NoError(t, err)
 	assert.False(t, out.Reachable)
 	assert.True(t, out.Degraded, "an already-bound node must stay Degraded while offline, not flicker recovered")
@@ -396,7 +405,7 @@ func TestUnreachablePreservesDegraded(t *testing.T) {
 }
 
 func TestUnsupportedTransportDoesNotHammer(t *testing.T) {
-	out, err := Converge(context.Background(), &device.Unsupported{Transport: "serial"}, desiredUS(), DesiredChannels{}, State{})
+	out, err := Converge(context.Background(), &device.Unsupported{Transport: "serial"}, desiredUS(), DesiredChannels{}, "", State{})
 	require.NoError(t, err)
 	assert.False(t, out.Ready)
 	assert.False(t, out.Reachable)
@@ -408,7 +417,7 @@ func TestUnreachableFromStartRequeuesWithoutError(t *testing.T) {
 	dev := device.NewFake(map[string]any{}, 3)
 	_ = dev.Reboot(context.Background()) // now unreachable for 3 calls
 
-	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, State{})
+	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, "", State{})
 	require.NoError(t, err, "an unreachable device is a requeue, not an error")
 	assert.False(t, out.Reachable)
 	assert.Equal(t, ReconnectBackoff, out.Requeue)

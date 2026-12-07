@@ -92,21 +92,6 @@ func TestToInt32RejectsNonIntegralFloat(t *testing.T) {
 	assert.Equal(t, int32(2), i)
 }
 
-func TestSecretsFingerprintChangesWithPasswordOrChannels(t *testing.T) {
-	empty := SecretsFingerprint("", nil)
-	pw := SecretsFingerprint("abc", nil)
-	ch := SecretsFingerprint("", []ChannelState{{Index: 1, Name: "ops", PSKHash: "h"}})
-	assert.NotEqual(t, empty, pw)
-	assert.NotEqual(t, empty, ch)
-	assert.NotEqual(t, pw, ch)
-	assert.Equal(t, ch, SecretsFingerprint("", []ChannelState{{Index: 1, Name: "ops", PSKHash: "h"}}),
-		"the fingerprint is deterministic")
-	// Order of declaration must not matter.
-	a := SecretsFingerprint("p", []ChannelState{{Index: 1, PSKHash: "h1"}, {Index: 0, PSKHash: "h0"}})
-	b := SecretsFingerprint("p", []ChannelState{{Index: 0, PSKHash: "h0"}, {Index: 1, PSKHash: "h1"}})
-	assert.Equal(t, a, b)
-}
-
 func TestPSKHash(t *testing.T) {
 	assert.Equal(t, "", PSKHash(nil), "no key hashes to the empty string")
 	assert.Equal(t, "", PSKHash([]byte{}), "empty key hashes to the empty string")

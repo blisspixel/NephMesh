@@ -28,7 +28,7 @@ RUN CGO_ENABLED=0 GOARCH="$TARGETARCH" go build -trimpath -buildvcs=false -o /ou
 
 # The CLI needs Python <3.15. Only the build stage needs pip.
 FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS runtime
-RUN apk add --no-cache python3=3.14.10-r2
+RUN apk upgrade --no-cache && apk add --no-cache python3=3.14.10-r2
 
 FROM runtime AS cli
 COPY operators/meshtastic-operator/requirements.txt /tmp/requirements.txt
