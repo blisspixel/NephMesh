@@ -40,7 +40,7 @@ For a fresh kind cluster, run `kind create cluster --name nephmesh-demo` and con
 The release archive works on a local kind cluster without a registry account or a local operator build. On a connected machine, download the archive and signature, verify the workflow identity with Cosign, and check the index digest against the package.
 
 ```sh
-release=https://github.com/blisspixel/NephMesh/releases/download/v0.3.1
+release=https://github.com/blisspixel/NephMesh/releases/download/v0.3.2
 curl -fL "$release/operator.tar" -o "$pkg/operator.tar"
 curl -fL "$release/operator.sigstore.json" -o "$pkg/operator.sigstore.json"
 cosign verify-blob --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" \
@@ -179,15 +179,17 @@ Map the symptom to the signal:
 ## Day-2 operations
 
 - **Rotate a channel key (single node, today).** Update the channel's Secret with
-  the new key. The operator resolves it, sees the key-hash drift, applies the new
-  key, reboots, and re-verifies. Coordinated make-before-break rotation across a
-  whole fleet is a design, not built yet: see
+  the new key. The operator resolves it, detects the Secret revision change via
+  metadata references (`lastBoundSecretsRef`), applies the new key, reboots, and
+  re-verifies. Coordinated make-before-break rotation across a whole fleet is a
+  design, not built yet: see
   [key-rotation-and-epochs](../plans/key-rotation-and-epochs.md).
 - **Rotate an MQTT broker password (single node, today).** Update the password
-  Secret. The device never echoes the password, so the operator compares a stored
-  hash of the last-applied value (on status, not the password itself) and applies
-  when it changes. A node and its Secrets must live in the operator's namespace:
-  Secret access is a namespaced get-only Role, not a cluster-wide grant.
+  Secret. The device never echoes the password, so the operator compares an opaque
+  digest of the referenced Secret's metadata (`lastAppliedMQTTPasswordRef`, derived
+  from namespace, name, key, UID, and resourceVersion rather than the secret value)
+  and applies when it changes. A node and its Secrets must live in the operator's
+  namespace: Secret access is a namespaced get-only Role, not a cluster-wide grant.
 - **Turn a feature off.** Owned fields (MQTT enabled, encryption, JSON) reconcile
   both ways: set `mqtt.enabled: false` (or `encryptionEnabled: false`) and the
   operator turns it off on the device, it does not only ever turn things on.
