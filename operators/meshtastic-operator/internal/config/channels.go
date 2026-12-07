@@ -130,22 +130,6 @@ func rawPSKHash(raw []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// SecretsFingerprint is a stable hash of the resolved Secret-backed desired
-// state (MQTT password hash plus declared channels). Secret edits do not bump
-// metadata.generation; the controller compares this to status to know the
-// apply bound must be reset. It hashes hashes, never raw keys or passwords.
-func SecretsFingerprint(passwordHash string, chans []ChannelState) string {
-	h := sha256.New()
-	_, _ = h.Write([]byte(passwordHash))
-	_, _ = h.Write([]byte{0})
-	sorted := append([]ChannelState(nil), chans...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Index < sorted[j].Index })
-	for _, ch := range sorted {
-		_, _ = fmt.Fprintf(h, "%d\n%s\n%s\n%t\n%t\n", ch.Index, ch.Name, ch.PSKHash, ch.UplinkEnabled, ch.DownlinkEnabled)
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
 // DesiredChannels projects the spec's declared channels into comparable state.
 // The keys are not in the spec (they live in Secrets), so the caller resolves
 // each channel's key and passes its hash by index; a channel with no entry in

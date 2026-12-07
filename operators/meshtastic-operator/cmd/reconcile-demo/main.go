@@ -172,7 +172,7 @@ func main() {
 
 	state := reconcile.State{}
 	for step := 1; step <= 15; step++ {
-		out, err := reconcile.Converge(ctx, dev, desired, chans, state)
+		out, err := reconcile.Converge(ctx, dev, desired, chans, "", state)
 		if err != nil {
 			fmt.Printf("  step %-2d %s: %v\n", step, paintLiteral("error", "red"), err)
 			os.Exit(1)

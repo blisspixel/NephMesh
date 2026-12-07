@@ -94,12 +94,13 @@ func Compile(spec intentv1alpha1.CommunicationIntentSpec) Result {
 		proposed = append(proposed, intentv1alpha1.ProposedNode{
 			Name: n.Name,
 			Spec: meshv1alpha1.MeshtasticNodeSpec{
-				Region:      spec.Region,
-				ModemPreset: selected,
-				Role:        spec.Role,
-				Channels:    spec.Channels,
-				Connection:  n.Connection,
-				Owner:       n.Owner,
+				Region:         spec.Region,
+				ModemPreset:    selected,
+				Role:           spec.Role,
+				Channels:       spec.Channels,
+				Connection:     n.Connection,
+				Owner:          n.Owner,
+				DeletionPolicy: meshv1alpha1.DeletionPolicyRetain,
 			},
 		})
 	}

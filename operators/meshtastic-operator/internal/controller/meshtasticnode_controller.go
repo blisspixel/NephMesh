@@ -120,35 +120,36 @@ func (r *MeshtasticNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 
-	mqttPassword, err := r.resolveMQTTPassword(ctx, &node)
+	mqttPassword, mqttBinding, err := r.resolveMQTTPassword(ctx, &node)
 	if err != nil {
 		// The error names the secret and key, never the value.
 		return r.secretFailure(ctx, &node, err)
 	}
 
-	desiredChannels, err := r.buildDesiredChannels(ctx, &node)
+	desiredChannels, channelBindings, err := r.buildDesiredChannels(ctx, &node)
 	if err != nil {
 		// The error names the secret and key, never the key material.
 		return r.secretFailure(ctx, &node, err)
 	}
 
 	desired := config.BuildDesired(node.Spec, r.resolveBroker(ctx, &node), mqttPassword)
-	secretsHash := config.SecretsFingerprint(config.WriteOnlyPasswordHash(desired), desiredChannels.Compare)
+	desiredPasswordRef := config.SecretVersionRef(mqttBinding)
+	secretsRef := config.BoundSecretsRef(mqttBinding, channelBindings)
 	prior := reconcile.State{
-		RebootPending:    meta.IsStatusConditionTrue(node.Status.Conditions, meshv1alpha1.ConditionRebootPending),
-		ApplyAttempts:    node.Status.ApplyAttempts,
-		MQTTPasswordHash: node.Status.LastAppliedMQTTPasswordHash,
+		RebootPending:   meta.IsStatusConditionTrue(node.Status.Conditions, meshv1alpha1.ConditionRebootPending),
+		ApplyAttempts:   node.Status.ApplyAttempts,
+		MQTTPasswordRef: node.Status.LastAppliedMQTTPasswordRef,
 	}
 	// A new spec generation or a Secret-only change is a new desired state:
 	// reset the apply bound so a Degraded node is retried after the user
 	// fixes the field or Secret that would not converge.
-	if node.Generation != node.Status.ObservedGeneration || secretsHash != node.Status.LastBoundSecretsHash {
+	if node.Generation != node.Status.ObservedGeneration || secretsRef != node.Status.LastBoundSecretsRef {
 		prior.ApplyAttempts = 0
 	}
 	priorDegraded := meta.IsStatusConditionTrue(node.Status.Conditions, meshv1alpha1.ConditionDegraded)
 	priorReachable := meta.IsStatusConditionTrue(node.Status.Conditions, meshv1alpha1.ConditionReachable)
 
-	outcome, err := reconcile.Converge(ctx, dev, desired, desiredChannels, prior)
+	outcome, err := reconcile.Converge(ctx, dev, desired, desiredChannels, desiredPasswordRef, prior)
 	if err != nil {
 		log.Error(err, "convergence step failed")
 		// Surface the failure on the object. Leaving last-good Ready=True while
@@ -158,7 +159,8 @@ func (r *MeshtasticNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	applyOutcome(&node, outcome)
-	node.Status.LastBoundSecretsHash = secretsHash
+	node.Status.LastBoundSecretsRef = secretsRef
+	node.Status.LastBoundSecretsHash = ""
 	if outcome.ChannelsUnobserved {
 		meta.SetStatusCondition(&node.Status.Conditions, metav1.Condition{
 			Type:               meshv1alpha1.ConditionChannelsInSync,
@@ -237,28 +239,35 @@ func (r *MeshtasticNodeReconciler) resolveBroker(_ context.Context, node *meshv1
 // wrapped in a redacting secret.Value immediately, so it cannot leak through a
 // log line or error between here and the config-write path. Errors name the
 // secret and key only, never the value.
-func (r *MeshtasticNodeReconciler) resolveMQTTPassword(ctx context.Context, node *meshv1alpha1.MeshtasticNode) (secret.Value, error) {
-	if node.Spec.MQTT == nil || node.Spec.MQTT.PasswordSecretRef == nil {
-		return secret.Value{}, nil
+func (r *MeshtasticNodeReconciler) resolveMQTTPassword(ctx context.Context, node *meshv1alpha1.MeshtasticNode) (secret.Value, config.SecretBinding, error) {
+	if node.Spec.MQTT == nil || !node.Spec.MQTT.Enabled || node.Spec.MQTT.PasswordSecretRef == nil {
+		return secret.Value{}, config.SecretBinding{}, nil
 	}
 	ref := node.Spec.MQTT.PasswordSecretRef
 
 	var s corev1.Secret
 	key := types.NamespacedName{Namespace: node.Namespace, Name: ref.Name}
 	if err := r.Reader.Get(ctx, key, &s); err != nil {
-		return secret.Value{}, fmt.Errorf("reading mqtt password secret %q: %w", ref.Name, err)
+		return secret.Value{}, config.SecretBinding{}, fmt.Errorf("reading mqtt password secret %q: %w", ref.Name, err)
 	}
 	data, ok := s.Data[ref.Key]
 	if !ok {
-		return secret.Value{}, fmt.Errorf("mqtt password secret %q has no key %q", ref.Name, ref.Key)
+		return secret.Value{}, config.SecretBinding{}, fmt.Errorf("mqtt password secret %q has no key %q", ref.Name, ref.Key)
 	}
 	if len(data) == 0 {
 		// An empty value would be dropped by BuildDesired and silently configure the
 		// broker connection with no password, the same silent downgrade the channel
 		// path refuses. Fail loudly instead of degrading auth without notice.
-		return secret.Value{}, fmt.Errorf("mqtt password secret %q key %q is empty; refusing to configure MQTT with no password", ref.Name, ref.Key)
+		return secret.Value{}, config.SecretBinding{}, fmt.Errorf("mqtt password secret %q key %q is empty; refusing to configure MQTT with no password", ref.Name, ref.Key)
 	}
-	return secret.New(string(data)), nil
+	binding := config.SecretBinding{
+		Namespace:       node.Namespace,
+		Name:            ref.Name,
+		Key:             ref.Key,
+		UID:             string(s.UID),
+		ResourceVersion: s.ResourceVersion,
+	}
+	return secret.New(string(data)), binding, nil
 }
 
 // buildDesiredChannels reads each declared channel's pre-shared key from the
@@ -271,32 +280,41 @@ func (r *MeshtasticNodeReconciler) resolveMQTTPassword(ctx context.Context, node
 // SHA-256 of the single 0x01 byte the device stores. The Secret value is the raw
 // key bytes (Kubernetes already decodes Secret data), a 16- or 32-byte Meshtastic
 // key, not a base64 string. Errors name the secret and key, never the material.
-func (r *MeshtasticNodeReconciler) buildDesiredChannels(ctx context.Context, node *meshv1alpha1.MeshtasticNode) (reconcile.DesiredChannels, error) {
+func (r *MeshtasticNodeReconciler) buildDesiredChannels(ctx context.Context, node *meshv1alpha1.MeshtasticNode) (reconcile.DesiredChannels, []config.ChannelSecretBinding, error) {
 	var out reconcile.DesiredChannels
+	bindings := make([]config.ChannelSecretBinding, 0, len(node.Spec.Channels))
 	for _, ch := range node.Spec.Channels {
 		var key secret.Value
+		var secretBinding config.SecretBinding
 		if ch.PSKSecretRef != nil {
 			var s corev1.Secret
 			name := types.NamespacedName{Namespace: node.Namespace, Name: ch.PSKSecretRef.Name}
 			if err := r.Reader.Get(ctx, name, &s); err != nil {
-				return reconcile.DesiredChannels{}, fmt.Errorf("reading channel %d psk secret %q: %w", ch.Index, ch.PSKSecretRef.Name, err)
+				return reconcile.DesiredChannels{}, nil, fmt.Errorf("reading channel %d psk secret %q: %w", ch.Index, ch.PSKSecretRef.Name, err)
 			}
 			data, ok := s.Data[ch.PSKSecretRef.Key]
 			if !ok {
-				return reconcile.DesiredChannels{}, fmt.Errorf("channel %d psk secret %q has no key %q", ch.Index, ch.PSKSecretRef.Name, ch.PSKSecretRef.Key)
+				return reconcile.DesiredChannels{}, nil, fmt.Errorf("channel %d psk secret %q has no key %q", ch.Index, ch.PSKSecretRef.Name, ch.PSKSecretRef.Key)
 			}
 			if len(data) == 0 {
 				// An explicit pskSecretRef with an empty value would fall through to
 				// the device's public default key, making a "private" channel
 				// world-readable. Surface it instead of silently downgrading.
-				return reconcile.DesiredChannels{}, fmt.Errorf("channel %d psk secret %q key %q is empty; refusing to fall back to the public default key", ch.Index, ch.PSKSecretRef.Name, ch.PSKSecretRef.Key)
+				return reconcile.DesiredChannels{}, nil, fmt.Errorf("channel %d psk secret %q key %q is empty; refusing to fall back to the public default key", ch.Index, ch.PSKSecretRef.Name, ch.PSKSecretRef.Key)
 			}
 			if err := config.ValidChannelPSK(data); err != nil {
 				// A 15-byte or base64-text key would apply then never echo back
 				// as declared, rebooting until the apply bound. Fail here.
-				return reconcile.DesiredChannels{}, fmt.Errorf("channel %d psk secret %q key %q: %w", ch.Index, ch.PSKSecretRef.Name, ch.PSKSecretRef.Key, err)
+				return reconcile.DesiredChannels{}, nil, fmt.Errorf("channel %d psk secret %q key %q: %w", ch.Index, ch.PSKSecretRef.Name, ch.PSKSecretRef.Key, err)
 			}
 			key = secret.New(string(data))
+			secretBinding = config.SecretBinding{
+				Namespace:       node.Namespace,
+				Name:            ch.PSKSecretRef.Name,
+				Key:             ch.PSKSecretRef.Key,
+				UID:             string(s.UID),
+				ResourceVersion: s.ResourceVersion,
+			}
 		}
 		// The compare hash: an explicit key hashes its raw bytes, a default (no
 		// ref) hashes the 0x01 shorthand the device stores, so a default channel
@@ -319,8 +337,15 @@ func (r *MeshtasticNodeReconciler) buildDesiredChannels(ctx context.Context, nod
 			Index: ch.Index, Name: ch.Name, Key: key,
 			UplinkEnabled: ch.UplinkEnabled, DownlinkEnabled: ch.DownlinkEnabled,
 		})
+		bindings = append(bindings, config.ChannelSecretBinding{
+			Index:           ch.Index,
+			Name:            ch.Name,
+			UplinkEnabled:   ch.UplinkEnabled,
+			DownlinkEnabled: ch.DownlinkEnabled,
+			Secret:          secretBinding,
+		})
 	}
-	return out, nil
+	return out, bindings, nil
 }
 
 // applyChannelsInSync records whether the declared channels match the device.
@@ -387,6 +412,8 @@ func (r *MeshtasticNodeReconciler) secretFailure(ctx context.Context, node *mesh
 		Namespace: node.Namespace, Name: node.Name,
 		Ready: false, Reachable: false, ApplyAttempts: node.Status.ApplyAttempts,
 	})
+	node.Status.LastAppliedMQTTPasswordHash = ""
+	node.Status.LastBoundSecretsHash = ""
 	if statusErr := r.Status().Update(ctx, node); statusErr != nil {
 		return ctrl.Result{}, statusErr
 	}
@@ -396,7 +423,7 @@ func (r *MeshtasticNodeReconciler) secretFailure(ctx context.Context, node *mesh
 // deviceFailure surfaces an unexpected device-client error (export parse, a
 // helper crash) so the object is not left Ready from the last good step while
 // the worker retries. It is not Degraded: that reason is reserved for the
-// bounded apply loop. ApplyAttempts and the last-applied password hash are
+// bounded apply loop. ApplyAttempts and the last-applied password ref are
 // left as-is.
 func (r *MeshtasticNodeReconciler) deviceFailure(ctx context.Context, node *meshv1alpha1.MeshtasticNode, cause error) (ctrl.Result, error) {
 	meta.RemoveStatusCondition(&node.Status.Conditions, meshv1alpha1.ConditionReachable)
@@ -415,6 +442,8 @@ func (r *MeshtasticNodeReconciler) deviceFailure(ctx context.Context, node *mesh
 		Namespace: node.Namespace, Name: node.Name,
 		Ready: false, Reachable: false, ApplyAttempts: node.Status.ApplyAttempts,
 	})
+	node.Status.LastAppliedMQTTPasswordHash = ""
+	node.Status.LastBoundSecretsHash = ""
 	if statusErr := r.Status().Update(ctx, node); statusErr != nil {
 		return ctrl.Result{}, statusErr
 	}
@@ -456,7 +485,8 @@ func applyOutcome(node *meshv1alpha1.MeshtasticNode, o reconcile.Outcome) {
 
 	node.Status.ObservedGeneration = gen
 	node.Status.ApplyAttempts = o.ApplyAttempts
-	node.Status.LastAppliedMQTTPasswordHash = o.MQTTPasswordHash
+	node.Status.LastAppliedMQTTPasswordRef = o.MQTTPasswordRef
+	node.Status.LastAppliedMQTTPasswordHash = ""
 	if o.Reachable {
 		if o.Info.NodeID != "" {
 			node.Status.NodeID = o.Info.NodeID

@@ -81,10 +81,11 @@ type Outcome struct {
 	// can name what has not converged in a condition message and a log line rather
 	// than reporting a bare "not in sync".
 	Drift []string
-	// MQTTPasswordHash is the SHA-256 of the desired MQTT password to persist
-	// as last-applied (empty when no password is declared). The controller
-	// writes it to status so a Secret-only rotation is visible next step.
-	MQTTPasswordHash string
+	// MQTTPasswordRef is the opaque Secret metadata reference for the desired
+	// MQTT password to persist as last-applied (empty when no password is
+	// declared). The controller writes it to status so a Secret-only rotation
+	// is visible next step without storing any secret-derived value.
+	MQTTPasswordRef string
 	// ChannelsUnobserved is true when the export
 	// did not include a complete channel set. Converge does not
 	// treat that as missing-channel drift, which would apply-and-reboot forever.
@@ -93,19 +94,19 @@ type Outcome struct {
 
 // State is the reconcile memory Converge needs from the previous step: whether a
 // reboot was pending, how many consecutive applies have not yet converged, and
-// the last-applied MQTT password hash (write-only on the device).
+// the last-applied MQTT password Secret reference (write-only on the device).
 type State struct {
-	RebootPending    bool
-	ApplyAttempts    int32
-	MQTTPasswordHash string
+	RebootPending   bool
+	ApplyAttempts   int32
+	MQTTPasswordRef string
 }
 
 // NextState is the State to feed the next Converge call.
 func (o Outcome) NextState() State {
 	return State{
-		RebootPending:    o.RebootPending,
-		ApplyAttempts:    o.ApplyAttempts,
-		MQTTPasswordHash: o.MQTTPasswordHash,
+		RebootPending:   o.RebootPending,
+		ApplyAttempts:   o.ApplyAttempts,
+		MQTTPasswordRef: o.MQTTPasswordRef,
 	}
 }
 
@@ -126,15 +127,15 @@ type DesiredChannels struct {
 // bounded). It returns an error only for genuinely unexpected failures (which
 // the controller should retry with backoff); an unreachable device is a normal
 // requeue, not an error.
-func Converge(ctx context.Context, dev device.Client, desired map[string]any, chans DesiredChannels, prior State) (Outcome, error) {
+func Converge(ctx context.Context, dev device.Client, desired map[string]any, chans DesiredChannels, desiredPasswordRef string, prior State) (Outcome, error) {
 	live, err := dev.ExportConfig(ctx)
 	if errors.Is(err, device.ErrUnsupported) {
 		return Outcome{
-			Reachable:        false,
-			Reason:           meshv1alpha1.ReasonUnsupportedTransport,
-			Requeue:          DriftCheckInterval,
-			ApplyAttempts:    prior.ApplyAttempts,
-			MQTTPasswordHash: prior.MQTTPasswordHash,
+			Reachable:       false,
+			Reason:          meshv1alpha1.ReasonUnsupportedTransport,
+			Requeue:         DriftCheckInterval,
+			ApplyAttempts:   prior.ApplyAttempts,
+			MQTTPasswordRef: prior.MQTTPasswordRef,
 		}, nil
 	}
 	if isTransientDeviceDrop(err) {
@@ -145,7 +146,7 @@ func Converge(ctx context.Context, dev device.Client, desired map[string]any, ch
 		return unreachableOutcome(prior, reason), nil
 	}
 	if err != nil {
-		return Outcome{ApplyAttempts: prior.ApplyAttempts, MQTTPasswordHash: prior.MQTTPasswordHash}, err
+		return Outcome{ApplyAttempts: prior.ApplyAttempts, MQTTPasswordRef: prior.MQTTPasswordRef}, err
 	}
 
 	// Read telemetry once, up front. It carries the node id for status and the
@@ -175,16 +176,15 @@ func Converge(ctx context.Context, dev device.Client, desired map[string]any, ch
 			// An unexpected --info failure (not a mid-reboot drop): surface it for
 			// a rate-limited retry rather than proceeding with empty identity and
 			// possibly reporting a converged, Ready state built on nothing.
-			return Outcome{ApplyAttempts: prior.ApplyAttempts, MQTTPasswordHash: prior.MQTTPasswordHash}, infoErr
+			return Outcome{ApplyAttempts: prior.ApplyAttempts, MQTTPasswordRef: prior.MQTTPasswordRef}, infoErr
 		}
 	}
 	liveChannels := config.LiveChannels(live)
 	currentPreset := liveModemPreset(live)
-	passwordHash := config.WriteOnlyPasswordHash(desired)
 	scalarDrift := config.Drift(config.ForComparison(desired), live)
 	// A Secret-only MQTT password rotation is invisible in the live export
-	// (write-only). Compare the desired hash to the last-applied hash.
-	writeOnlyDrift := passwordHash != "" && passwordHash != prior.MQTTPasswordHash
+	// (write-only). Compare the desired Secret metadata ref to the last-applied ref.
+	writeOnlyDrift := desiredPasswordRef != "" && desiredPasswordRef != prior.MQTTPasswordRef
 	if writeOnlyDrift {
 		scalarDrift = append(scalarDrift, "module_config.mqtt.password")
 	}
@@ -218,7 +218,7 @@ func Converge(ctx context.Context, dev device.Client, desired map[string]any, ch
 			ApplyAttempts:      0, // converged: reset the counter
 			LiveChannels:       liveChannels,
 			CurrentModemPreset: currentPreset,
-			MQTTPasswordHash:   passwordHash,
+			MQTTPasswordRef:    desiredPasswordRef,
 		}, nil
 	}
 
@@ -235,7 +235,7 @@ func Converge(ctx context.Context, dev device.Client, desired map[string]any, ch
 			Info:               info,
 			LiveChannels:       liveChannels,
 			CurrentModemPreset: currentPreset,
-			MQTTPasswordHash:   prior.MQTTPasswordHash,
+			MQTTPasswordRef:    prior.MQTTPasswordRef,
 			ChannelsUnobserved: true,
 		}, nil
 	}
@@ -246,7 +246,7 @@ func Converge(ctx context.Context, dev device.Client, desired map[string]any, ch
 		return Outcome{
 			Reachable: true, Reason: meshv1alpha1.ReasonUndeclaredChannels,
 			Requeue: DriftCheckInterval, Info: info, LiveChannels: liveChannels,
-			CurrentModemPreset: currentPreset, Drift: allDrift, MQTTPasswordHash: passwordHash,
+			CurrentModemPreset: currentPreset, Drift: allDrift, MQTTPasswordRef: desiredPasswordRef,
 		}, nil
 	}
 
@@ -263,7 +263,7 @@ func Converge(ctx context.Context, dev device.Client, desired map[string]any, ch
 			LiveChannels:       liveChannels,
 			CurrentModemPreset: currentPreset,
 			Drift:              allDrift,
-			MQTTPasswordHash:   prior.MQTTPasswordHash,
+			MQTTPasswordRef:    prior.MQTTPasswordRef,
 			ChannelsUnobserved: channelsUnknown,
 		}, nil
 	}
@@ -284,17 +284,17 @@ func Converge(ctx context.Context, dev device.Client, desired map[string]any, ch
 			// The session dropped. The write may or may not have landed (export
 			// succeeded, then Apply never connected). Count the attempt so a
 			// never-echoed field is still bounded, but do not advance the
-			// write-only password hash: committing it here would report Ready
+			// write-only password ref: committing it here would report Ready
 			// with the broker password never on the radio.
 			return Outcome{
 				Reachable: false, RebootPending: true,
-				ApplyAttempts:    prior.ApplyAttempts + 1,
-				Reason:           meshv1alpha1.ReasonConfigApplied,
-				Requeue:          RebootWait,
-				MQTTPasswordHash: prior.MQTTPasswordHash,
+				ApplyAttempts:   prior.ApplyAttempts + 1,
+				Reason:          meshv1alpha1.ReasonConfigApplied,
+				Requeue:         RebootWait,
+				MQTTPasswordRef: prior.MQTTPasswordRef,
 			}, nil
 		}
-		return Outcome{ApplyAttempts: prior.ApplyAttempts, MQTTPasswordHash: prior.MQTTPasswordHash}, applyErr
+		return Outcome{ApplyAttempts: prior.ApplyAttempts, MQTTPasswordRef: prior.MQTTPasswordRef}, applyErr
 	}
 	// The MQTT module thread starts only at boot, and a channel write reboots the
 	// device on its own, so reboot explicitly to make activation deterministic.
@@ -304,19 +304,19 @@ func Converge(ctx context.Context, dev device.Client, desired map[string]any, ch
 	// on a reboot error and the apply bound never advanced.
 	_ = dev.Reboot(ctx)
 
-	appliedHash := prior.MQTTPasswordHash
+	appliedRef := prior.MQTTPasswordRef
 	if !scalarConverged {
-		appliedHash = passwordHash
+		appliedRef = desiredPasswordRef
 	}
 	return Outcome{
-		Reachable: true, ConfigInSync: scalarConverged && len(undeclared) == 0, RebootPending: true,
+		Reachable: true, ConfigInSync: false, RebootPending: true,
 		Reason: meshv1alpha1.ReasonConfigApplied, Requeue: RebootWait,
 		ApplyAttempts:      prior.ApplyAttempts + 1,
 		Info:               info,
 		LiveChannels:       liveChannels,
 		CurrentModemPreset: currentPreset,
 		Drift:              allDrift,
-		MQTTPasswordHash:   appliedHash,
+		MQTTPasswordRef:    appliedRef,
 		ChannelsUnobserved: channelsUnknown,
 	}, nil
 }
@@ -367,13 +367,13 @@ func isTransientDeviceDrop(err error) bool {
 // while it is offline.
 func unreachableOutcome(prior State, reason string) Outcome {
 	return Outcome{
-		Reachable:        false,
-		RebootPending:    prior.RebootPending,
-		ApplyAttempts:    prior.ApplyAttempts,
-		Degraded:         prior.ApplyAttempts >= MaxApplyAttempts,
-		Reason:           reason,
-		Requeue:          ReconnectBackoff,
-		MQTTPasswordHash: prior.MQTTPasswordHash,
+		Reachable:       false,
+		RebootPending:   prior.RebootPending,
+		ApplyAttempts:   prior.ApplyAttempts,
+		Degraded:        prior.ApplyAttempts >= MaxApplyAttempts,
+		Reason:          reason,
+		Requeue:         ReconnectBackoff,
+		MQTTPasswordRef: prior.MQTTPasswordRef,
 	}
 }
 

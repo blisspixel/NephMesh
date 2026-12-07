@@ -52,7 +52,7 @@ func (s stubClient) ApplyChannels(context.Context, []device.ChannelWrite) error 
 
 func TestExportUnexpectedErrorPropagates(t *testing.T) {
 	boom := errors.New("boom")
-	_, err := Converge(context.Background(), stubClient{exportErr: boom}, desiredUS(), DesiredChannels{}, State{})
+	_, err := Converge(context.Background(), stubClient{exportErr: boom}, desiredUS(), DesiredChannels{}, "", State{})
 	assert.ErrorIs(t, err, boom, "a non-unreachable export error is returned for rate-limited retry")
 }
 
@@ -62,21 +62,21 @@ func TestInfoUnexpectedErrorPropagates(t *testing.T) {
 	// error. It must be surfaced, not swallowed into a converged Ready with an
 	// empty node id and no telemetry.
 	dev := stubClient{live: desiredUS(), infoErr: boom}
-	_, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, State{})
+	_, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, "", State{})
 	assert.ErrorIs(t, err, boom, "an unexpected --info error is surfaced, not swallowed")
 }
 
 func TestApplyUnexpectedErrorPropagates(t *testing.T) {
 	boom := errors.New("apply failed")
 	dev := stubClient{live: map[string]any{}, applyErr: boom} // drifted, apply errors
-	_, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, State{})
+	_, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, "", State{})
 	assert.ErrorIs(t, err, boom)
 }
 
 func TestExportDeadlineExceededIsUnreachableNotError(t *testing.T) {
 	// A hung CLI killed by the client timeout must requeue as unreachable, not
 	// return a hard error the controller would retry immediately.
-	out, err := Converge(context.Background(), stubClient{exportErr: context.DeadlineExceeded}, desiredUS(), DesiredChannels{}, State{})
+	out, err := Converge(context.Background(), stubClient{exportErr: context.DeadlineExceeded}, desiredUS(), DesiredChannels{}, "", State{})
 	require.NoError(t, err)
 	assert.False(t, out.Reachable)
 	assert.Equal(t, ReconnectBackoff, out.Requeue)
@@ -86,7 +86,7 @@ func TestApplyDeadlineExceededCountsAsApply(t *testing.T) {
 	// Apply wrote, then the session hung until the deadline. Count it toward
 	// the apply bound and wait for reboot, the same as ErrUnreachable.
 	dev := stubClient{live: map[string]any{}, applyErr: context.DeadlineExceeded}
-	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, State{})
+	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, "", State{})
 	require.NoError(t, err)
 	assert.True(t, out.RebootPending)
 	assert.Equal(t, int32(1), out.ApplyAttempts)
@@ -94,7 +94,7 @@ func TestApplyDeadlineExceededCountsAsApply(t *testing.T) {
 }
 
 func TestCanceledContextStillPropagates(t *testing.T) {
-	_, err := Converge(context.Background(), stubClient{exportErr: context.Canceled}, desiredUS(), DesiredChannels{}, State{})
+	_, err := Converge(context.Background(), stubClient{exportErr: context.Canceled}, desiredUS(), DesiredChannels{}, "", State{})
 	assert.ErrorIs(t, err, context.Canceled, "shutdown must not be rewritten as a requeue")
 }
 
@@ -112,14 +112,15 @@ func TestApplyUnreachableDoesNotCommitPasswordHash(t *testing.T) {
 		"config":        map[string]any{"lora": map[string]any{"region": "US"}},
 		"module_config": map[string]any{"mqtt": map[string]any{"enabled": true, "address": "10.0.0.5"}},
 	}
-	out, err := Converge(context.Background(), stubClient{live: live, applyErr: device.ErrUnreachable}, desired, DesiredChannels{}, State{})
+	desiredRef := "secretref/v1:test-ref-1"
+	out, err := Converge(context.Background(), stubClient{live: live, applyErr: device.ErrUnreachable}, desired, DesiredChannels{}, desiredRef, State{})
 	require.NoError(t, err)
 	assert.True(t, out.RebootPending)
-	assert.Empty(t, out.MQTTPasswordHash, "an unconfirmed write must not commit the password hash")
+	assert.Empty(t, out.MQTTPasswordRef, "an unconfirmed write must not commit the password ref")
 
-	// Reachable again with that prior hash: still drifted, must apply, not Ready.
+	// Reachable again with that prior ref: still drifted, must apply, not Ready.
 	dev := device.NewFake(live, 0)
-	out2, err := Converge(context.Background(), dev, desired, DesiredChannels{}, State{MQTTPasswordHash: out.MQTTPasswordHash})
+	out2, err := Converge(context.Background(), dev, desired, DesiredChannels{}, desiredRef, State{MQTTPasswordRef: out.MQTTPasswordRef})
 	require.NoError(t, err)
 	assert.False(t, out2.Ready)
 	assert.Equal(t, 1, dev.Applies, "the password must still be written once a session holds")
@@ -127,7 +128,7 @@ func TestApplyUnreachableDoesNotCommitPasswordHash(t *testing.T) {
 
 func TestApplyUnreachableIsRequeueNotError(t *testing.T) {
 	dev := stubClient{live: map[string]any{}, applyErr: device.ErrUnreachable} // drifted, apply hits reboot
-	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, State{})
+	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, "", State{})
 	require.NoError(t, err)
 	assert.False(t, out.Reachable)
 	assert.True(t, out.RebootPending, "apply-unreachable is treated as a write that rebooted the device")
@@ -142,7 +143,7 @@ func TestRebootUnexpectedErrorIsRebootPending(t *testing.T) {
 	// writing status (which used to leave the apply bound stuck at 0).
 	boom := errors.New("reboot failed")
 	dev := stubClient{live: map[string]any{}, rebootErr: boom} // drifted, apply ok, reboot errors
-	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, State{})
+	out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, "", State{})
 	require.NoError(t, err, "a post-apply reboot error is reboot-pending, not a hard failure")
 	assert.True(t, out.RebootPending)
 	assert.Equal(t, int32(1), out.ApplyAttempts)

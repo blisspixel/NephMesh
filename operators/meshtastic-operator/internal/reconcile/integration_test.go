@@ -113,7 +113,7 @@ func TestIntegrationConvergeAgainstSimDevice(t *testing.T) {
 	var out Outcome
 	for time.Now().Before(deadline) {
 		var err error
-		out, err = Converge(ctx, cli, desired, chans, state)
+		out, err = Converge(ctx, cli, desired, chans, "", state)
 		require.NoError(t, err, "convergence step should not hard-error against the sim")
 		state = out.NextState()
 		if out.Ready {

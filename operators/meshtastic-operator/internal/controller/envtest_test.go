@@ -293,3 +293,29 @@ func TestFinalizerLifecycleAndIdempotency(t *testing.T) {
 	err = envtestClient.Get(ctx, key, node)
 	assert.True(t, apierrors.IsNotFound(err), "after the finalizer is removed the node is gone")
 }
+
+func TestCommunicationIntentReconcileIsIdempotentAgainstAPIServer(t *testing.T) {
+	ctx := context.Background()
+	ci := validIntent()
+	require.NoError(t, envtestClient.Create(ctx, ci))
+	t.Cleanup(func() { _ = envtestClient.Delete(ctx, ci) })
+
+	key := types.NamespacedName{Name: ci.Name, Namespace: ci.Namespace}
+	req := ctrl.Request{NamespacedName: key}
+	r := &CommunicationIntentReconciler{Client: envtestClient}
+
+	_, err := r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	var afterFirst intentv1alpha1.CommunicationIntent
+	require.NoError(t, envtestClient.Get(ctx, key, &afterFirst))
+	require.Len(t, afterFirst.Status.ProposedNodes, 1)
+	assert.Equal(t, meshv1alpha1.DeletionPolicyRetain, afterFirst.Status.ProposedNodes[0].Spec.DeletionPolicy)
+
+	// Reconciling the unchanged intent must not trigger a second status write.
+	_, err = r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	var afterSecond intentv1alpha1.CommunicationIntent
+	require.NoError(t, envtestClient.Get(ctx, key, &afterSecond))
+	assert.Equal(t, afterFirst.ResourceVersion, afterSecond.ResourceVersion,
+		"re-reconciling an unchanged CommunicationIntent must not rewrite status")
+}

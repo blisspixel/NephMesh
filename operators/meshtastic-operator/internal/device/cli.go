@@ -396,7 +396,7 @@ func parseInfo(out string) Info {
 		}
 		marker := `"` + info.NodeID + `"`
 		if k := strings.Index(search, marker); k >= 0 {
-			block := search[k:]
+			block := extractJSONObject(search[k+len(marker):])
 			if info.AirUtilTx == nil {
 				info.AirUtilTx = parseFloatMetric(block, "airUtilTx")
 			}
@@ -410,6 +410,46 @@ func parseInfo(out string) Info {
 		info.ChannelUtilization = parseFloatMetric(out, "channelUtilization")
 	}
 	return info
+}
+
+// extractJSONObject returns the balanced {...} JSON object immediately
+// following a key in --info output, stopping at its closing brace so fields
+// from neighboring node entries cannot bleed into the local node's metrics.
+func extractJSONObject(s string) string {
+	start := strings.IndexByte(s, '{')
+	if start < 0 {
+		return ""
+	}
+	depth := 0
+	inString := false
+	escaped := false
+	for i := start; i < len(s); i++ {
+		c := s[i]
+		if inString {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inString = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return s[start : i+1]
+			}
+		}
+	}
+	return s[start:]
 }
 
 func firstNodeID(s string) string {
