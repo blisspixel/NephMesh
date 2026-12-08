@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -41,6 +42,9 @@ type OllamaClient struct {
 	// A negative value leaves the decision to Ollama.
 	NumGPU int
 }
+
+// DefaultOllamaURL is the default localhost endpoint for Ollama.
+const DefaultOllamaURL = "http://localhost:11434"
 
 // DefaultModel is the edge advisor model used when no override is supplied.
 const DefaultModel = "qwen3.5:2b"
@@ -93,7 +97,7 @@ func (o *OllamaClient) Complete(ctx context.Context, system, user string) (strin
 	if err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.BaseURL+"/api/generate", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(o.BaseURL, "/")+"/api/generate", bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}

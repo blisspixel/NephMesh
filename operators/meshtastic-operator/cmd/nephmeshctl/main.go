@@ -188,31 +188,41 @@ func runAdvise(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	_ = fs.String("f", "-", "sweep CSV path")
 	bandName := fs.String("band", "ism-915-us", "band to advise on")
-	ollamaURL := fs.String("ollama-url", "http://localhost:11434", "local Ollama server")
-	model := fs.String("model", advisor.DefaultModel, "Ollama model")
+	backend := fs.String("backend", "ollama", "local backend: ollama or openai")
+	serverURL := fs.String("url", "", "local model server URL")
+	ollamaURL := fs.String("ollama-url", advisor.DefaultOllamaURL, "local Ollama server")
+	model := fs.String("model", advisor.DefaultModel, "model name")
 	preset := fs.String("preset", "LONG_FAST", "current modem preset")
 	region := fs.String("region", "US", "region")
 	approved := fs.String("approved", "LONG_FAST,MEDIUM_SLOW,LONG_MODERATE", "approved presets")
-	numGPU := fs.Int("num-gpu", -1, "GPU layers")
+	numGPU := fs.Int("num-gpu", -1, "GPU layers (Ollama only)")
 	formatFlag := fs.String("o", "", "json or text")
 	fs.Usage = func() {
-		commandHelp(stderr, "advise [-f file] [-model M]",
+		commandHelp(stderr, "advise [-f file] [-backend ollama|openai] [-model M]",
 			"Ask a local model for a report-only action.",
 			[]string{
 				"-f file         sweep CSV (default: stdin)",
 				"-band name      band to advise on (default ism-915-us)",
-				"-ollama-url URL local Ollama server",
-				"-model name     Ollama model (default " + advisor.DefaultModel + ")",
+				"-backend name   ollama (default) or openai (llama-server, vLLM, etc.)",
+				"-url URL        local server base URL (defaults: :11434 or :8080)",
+				"-ollama-url URL local Ollama server (alias for -url with ollama)",
+				"-model name     model name (default " + advisor.DefaultModel + ")",
 				"-preset name    current modem preset",
 				"-region code    regulatory region",
 				"-approved list  comma-separated approved presets",
-				"-num-gpu N      GPU layers (0 is CPU, -1 lets Ollama decide)",
+				"-num-gpu N      GPU layers, Ollama only (0=CPU, -1=auto)",
 				"-o json|text    text on a terminal, json when piped",
 			})
 	}
 	format, path, code, ok := prepare(fs, formatFlag, args, stdin, stdout, stderr, "advise")
 	if !ok {
 		return code
+	}
+	backendName := strings.ToLower(strings.TrimSpace(*backend))
+	if backendName != "ollama" && backendName != "openai" {
+		return cliError(stdout, stderr, format, "advise",
+			fmt.Sprintf("unknown -backend %q", *backend),
+			"Pass -backend ollama or -backend openai.", nil)
 	}
 	data, err := readInput(path, stdin)
 	if err != nil {
@@ -246,16 +256,39 @@ func runAdvise(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		ApprovedPresets:       splitCSV(*approved),
 		ChannelCeilingPercent: airtime.RecommendedChannelUtilizationPercent,
 	}
-	client := advisor.NewOllama(*ollamaURL, *model)
-	client.NumGPU = *numGPU
+	var (
+		client    advisor.LLMClient
+		targetURL string
+	)
+	switch backendName {
+	case "openai":
+		targetURL = strings.TrimSpace(*serverURL)
+		if targetURL == "" {
+			targetURL = advisor.DefaultOpenAIURL
+		}
+		client = advisor.NewOpenAI(targetURL, *model)
+	default:
+		targetURL = strings.TrimSpace(*serverURL)
+		if targetURL == "" {
+			targetURL = *ollamaURL
+		}
+		oc := advisor.NewOllama(targetURL, *model)
+		oc.NumGPU = *numGPU
+		client = oc
+	}
 	rec, _, err := advisor.New(client).Advise(context.Background(), sit)
 	if err != nil {
 		if isUnreachable(err) {
+			if backendName == "openai" {
+				return cliError(stdout, stderr, format, "advise",
+					fmt.Sprintf("no OpenAI-compatible server at %s", targetURL),
+					"Start a local server (for example llama-server or vLLM), or pass -url.", err)
+			}
 			return cliError(stdout, stderr, format, "advise",
-				fmt.Sprintf("no Ollama server at %s", *ollamaURL),
+				fmt.Sprintf("no Ollama server at %s", targetURL),
 				"Start it with 'ollama serve', or pass -ollama-url.", err)
 		}
-		return cliError(stdout, stderr, format, "advise", "the model request failed", "Check -model and -ollama-url.", err)
+		return cliError(stdout, stderr, format, "advise", "the model request failed", "Check -backend, -model, and -url.", err)
 	}
 
 	var text strings.Builder
