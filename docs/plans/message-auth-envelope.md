@@ -156,30 +156,66 @@ Meshtastic packet is channel-encrypted as usual):
 
 ```text
 version/flags   1 byte    envelope version, algorithm selector, epoch-present flag
-epoch           1 byte    monotonic authority epoch (from the provisioned capsule)
+epoch           1 byte    authority epoch (compared with RFC 1982 serial-number arithmetic)
 freshness       4 bytes   bootCount (2) || seqWithinBoot (2), both monotonic, persisted
-signature      64 bytes   Ed25519 over (portnum-context || epoch || freshness || payload)
+signature      64 bytes   Ed25519 over:
+                          "nephmesh/cmd/v1" || fleetId || channelHash || to || portnum
+                          || epoch || bootCount || seqWithinBoot || payload
 ```
 
-About 70 bytes of overhead, leaving roughly 130 to 165 bytes for the command itself, which
-is ample for terse template-and-code automation messages. The sender node number is already
-in the Meshtastic header, so the verifier selects the issuer public key from it at no extra
-on-air cost.
+Signed-bytes binding (each field closes a cross-context replay):
 
-Freshness under unreliable clocks. The freshness field is a monotonic triple, never a
-wall-clock time: (epoch, bootCount, seqWithinBoot), compared lexicographically. Each
-receiver stores the highest triple it has accepted per issuer and rejects anything less
-than or equal to it.
+- `"nephmesh/cmd/v1"` (purpose / domain string): prevents a signature produced for another
+  message type under the same issuer key from verifying as a command.
+- `fleetId` (fleet / deployment): prevents captures from one deployment (such as staging)
+  from verifying on another deployment that trusts the same issuer key.
+- `channelHash` (channel): prevents commands signed for one channel from verifying on
+  another channel of the same mesh.
+- `to` (destination node id, or the broadcast address for fleet-wide commands): prevents a
+  command addressed to node A from verifying if replayed to node B.
 
-- seqWithinBoot increments per automation packet within one power cycle.
-- bootCount is a persisted counter the node increments once per boot, so a reboot that
-  loses the in-RAM sequence still advances the ordering and cannot replay an old sequence.
-  This is the clock-free analogue of BPv7 carrying elapsed age rather than an absolute
-  timestamp ([RFC 9171](https://www.rfc-editor.org/rfc/rfc9171)): ordering comes from
-  monotonic local state, not from a synchronized clock.
-- epoch is bumped by the operator on reprovisioning or membership change and only ever
-  advances; it defeats a counter-reset attack after a reflash and provides coarse
-  revocation (a node reprovisioned to epoch N rejects everything signed under epoch N-1).
+`fleetId` and `channelHash` are known locally to both sender and receiver and need not be
+transmitted on air, and `to` and the sender node number are already in the Meshtastic
+header, so binding all four adds zero on-air overhead.
+
+Airtime cost and retries. The envelope adds about 70 bytes of overhead, leaving roughly
+130 to 165 bytes for the command itself, which is ample for terse template-and-code
+automation messages. From `airtime.PresetTimeOnAir`, adding 70 bytes to a 20-byte body
+(36 bytes vs 106 bytes on air) increases time on air as follows:
+
+- `MEDIUM_SLOW`: 279.6 ms to 566.3 ms
+- `LONG_FAST`: 518.1 ms to 1050.6 ms
+- `LONG_MODERATE`: 1511.4 ms to 3608.6 ms
+
+Because every transmission is expensive on air, acknowledgement and retry (resending the
+exact same signed bytes rather than re-signing a fresh sequence number on packet loss) are
+part of the command delivery design.
+
+Freshness, reordering, and wrap under unreliable clocks. The freshness field is a counter
+triple, never a wall-clock time: `(epoch, bootCount, seqWithinBoot)`.
+
+- **Anti-replay window (reordering).** Flooding over multiple hops can deliver two valid
+  commands out of order. Instead of rejecting everything less than or equal to the highest
+  seen counter, each receiver maintains per issuer the highest accepted `(bootCount,
+  seqWithinBoot)` together with a 64-packet received bitmap (RFC 4303 section 3.4.3).
+  Duplicates and packets older than the 64-packet window are rejected; out-of-order
+  packets within the window are accepted once and marked in the bitmap.
+- **Epoch wrap (RFC 1982 serial-number arithmetic).** Because `epoch` is 1 byte, receivers
+  compare epochs modulo 256: epoch `a` is newer than epoch `b` when `(a - b) mod 256` is
+  in `1..127`. A node that falls 128 or more epochs behind is ambiguous under serial
+  arithmetic and must be re-provisioned out of band.
+- **Sequence wrap.** `seqWithinBoot` increments per automation packet within one power
+  cycle. Before the 16-bit `seqWithinBoot` wraps (at `0xFFFF`), the signer must increment
+  and persist `bootCount` and reset `seqWithinBoot` to 0.
+- `bootCount` is a persisted counter the node increments once per boot (and on
+  `seqWithinBoot` rollover), so a reboot that loses the in-RAM sequence still advances
+  the ordering and cannot replay an old sequence. This is the clock-free analogue of BPv7
+  carrying elapsed age rather than an absolute timestamp
+  ([RFC 9171](https://www.rfc-editor.org/rfc/rfc9171)): ordering comes from monotonic
+  local state, not from a synchronized clock.
+- `epoch` is bumped by the operator on reprovisioning or membership change; it defeats a
+  counter-reset attack after a reflash and provides coarse revocation (a node
+  reprovisioned to epoch N rejects everything signed under epoch N-1).
 
 Optionally the sender may include a BPv7-style elapsed age (milliseconds since it created
 the command, measured on its own monotonic clock, not wall time) so a receiver can also
