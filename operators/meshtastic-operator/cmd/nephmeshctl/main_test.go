@@ -21,6 +21,9 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -479,4 +482,30 @@ func TestAgentPluginVersionMatchesBuildInfo(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(raw, &manifest))
 	assert.Equal(t, buildinfo.Version, manifest.Version, "agent-plugin/plugin.json version must match buildinfo.Version")
+}
+
+func TestAdviseOpenAIBackendEndToEnd(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"{\"action\":\"hold\",\"rationale\":\"quiet band\",\"confidence\":\"high\"}"}}]}`)
+	}))
+	defer srv.Close()
+
+	var out, errBuf bytes.Buffer
+	code := run([]string{"advise", "-backend", "openai", "-url", srv.URL, "-model", "local-qwen", "-o", "json"},
+		strings.NewReader(sweepCSV), &out, &errBuf)
+	require.Equal(t, exitOK, code, "stderr: %s", errBuf.String())
+	assert.Equal(t, "/v1/chat/completions", gotPath)
+	var rec map[string]any
+	require.NoError(t, json.Unmarshal(out.Bytes(), &rec))
+	assert.Equal(t, "hold", rec["action"])
+	assert.Equal(t, "high", rec["confidence"])
+}
+
+func TestAdviseUnknownBackendIsUsageError(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	code := run([]string{"advise", "-backend", "cloud", "-o", "text"}, strings.NewReader(sweepCSV), &out, &errBuf)
+	assert.Equal(t, exitUsage, code)
+	assert.Contains(t, errBuf.String(), "unknown -backend")
 }

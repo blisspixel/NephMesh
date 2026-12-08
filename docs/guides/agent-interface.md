@@ -81,17 +81,21 @@ it touches no hardware), so an agent can analyze a capture offline. See the
 ```
 
 And `nephmeshctl advise` closes the loop with a *local* model: it reduces and
-classifies a sweep, hands the situation to a local Ollama server, and prints a
-report-only recommendation (hold, change preset, or investigate) with a
-rationale. The model proposes; it never actuates, and the output is validated
-against the approved preset set so a hallucination cannot escape the envelope.
-The default model as of 2026-11-26 is [qwen3.5:2b](https://ollama.com/library/qwen3.5:2b).
-Pull it once while online, then run the advisor locally.
-See the [edge advisor demo](../../demo/edge-advisor/).
+classifies a sweep, hands the situation to a local Ollama server (or any local
+OpenAI-compatible server such as `llama-server` or vLLM via `-backend openai`),
+and prints a report-only recommendation (hold, change preset, or investigate)
+with a rationale. The model proposes; it never actuates, and the output is
+validated against the approved preset set so a hallucination cannot escape the
+envelope. The default Ollama model as of 2026-11-26 is
+[qwen3.5:2b](https://ollama.com/library/qwen3.5:2b). Pull it once while online,
+then run the advisor locally. `-num-gpu` and automatic thinking suppression for
+the default model apply to the Ollama backend only. See the
+[edge advisor demo](../../demo/edge-advisor/).
 
 ```sh
 ollama pull qwen3.5:2b
 ./nephmeshctl advise -f sweep.csv
+./nephmeshctl advise -f sweep.csv -backend openai -url http://localhost:8080 -model local-model
 ```
 
 ## nephmesh-mcp (Model Context Protocol)

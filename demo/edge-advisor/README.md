@@ -32,9 +32,18 @@ ollama pull qwen3.5:2b
 nephmeshctl advise -f sweep.csv
 ```
 
+Any local OpenAI-compatible server (`llama-server`, vLLM, LM Studio, LocalAI)
+works with the same report-only guardrail via `-backend openai`:
+
+```sh
+nephmeshctl advise -f sweep.csv -backend openai -url http://localhost:8080 -model local-model
+```
+
 `-num-gpu 0` forces CPU inference so a capable model runs in system RAM on a
 memory-tight edge host (some SBCs share RAM between CPU and GPU, so a model that
-will not fit the GPU alongside the SDR still fits on the CPU).
+will not fit the GPU alongside the SDR still fits on the CPU). `-num-gpu` and
+automatic thinking suppression for the default model apply to the Ollama backend
+only.
 
 ## Captured runs
 
