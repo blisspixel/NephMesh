@@ -17,6 +17,8 @@ limitations under the License.
 package spectrum
 
 import (
+	"math"
+	"math/rand/v2"
 	"strings"
 	"testing"
 
@@ -202,4 +204,76 @@ func TestPercentile(t *testing.T) {
 	assert.InDelta(t, -60, percentile(v, 100), 1e-9)
 	assert.InDelta(t, -90, percentile(v, 25), 1e-9)
 	assert.Zero(t, percentile(nil, 50), "empty input is guarded")
+}
+
+func TestMarginDBMatchesGammaReferenceTable(t *testing.T) {
+	// Reference table for Gamma(K, 1) margin above 25th-percentile floor.
+	cases := []struct {
+		k    int
+		pfa  float64
+		want float64
+	}{
+		{1, 0.05, 10.18},
+		{1, 0.01, 12.04},
+		{1, 0.001, 13.80},
+		{4, 0.05, 4.85},
+		{4, 0.01, 5.98},
+		{4, 0.001, 7.12},
+		{16, 0.05, 2.45},
+		{16, 0.01, 3.08},
+		{16, 0.001, 3.76},
+	}
+	for _, tc := range cases {
+		got := MarginDB(tc.k, tc.pfa)
+		assert.InDelta(t, tc.want, got, 0.01, "K=%d P_FA=%.4f", tc.k, tc.pfa)
+	}
+}
+
+func TestMinPresentCountReference(t *testing.T) {
+	// P_FA=1%, T=200, B=26, alpha=0.05 -> c = 8.
+	assert.Equal(t, 8, MinPresentCount(200, 0.01, 0.05, 26))
+}
+
+func exponentialNoiseBins(seed uint64, passes, binCount, k int, meanPowerDB float64) []Bin {
+	rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
+	meanLinear := math.Pow(10, meanPowerDB/10)
+	bins := make([]Bin, 0, passes*binCount)
+	for p := 0; p < passes; p++ {
+		for b := 0; b < binCount; b++ {
+			sum := 0.0
+			for j := 0; j < k; j++ {
+				sum += rng.ExpFloat64()
+			}
+			lin := meanLinear * sum / float64(k)
+			bins = append(bins, Bin{
+				FreqHz:  902.5e6 + float64(b)*1e6,
+				PowerDB: 10 * math.Log10(lin),
+			})
+		}
+	}
+	return bins
+}
+
+func TestAnalyzeExponentialNoiseMatchesFalseAlarmRateAndLinearMean(t *testing.T) {
+	band := Band{Name: "ism-915-us", LowHz: 902e6, HighHz: 928e6}
+
+	// K = 1, 200 passes, 26 bins (5200 samples), true linear mean = -75.0 dB.
+	// With default P_FA = 1%, expected occupancy is ~1% (well under 2%), and
+	// MeanDB must be within 0.2 dB of -75.0 dB (not -77.5 dB from dB-domain averaging).
+	binsK1 := exponentialNoiseBins(1, 200, 26, 1, -75.0)
+	statsK1 := Analyze(binsK1, []Band{band}, DefaultOptions())
+	require.Len(t, statsK1, 1)
+	assert.Equal(t, 1, statsK1[0].AveragingCount)
+	assert.InDelta(t, 1.0, statsK1[0].OccupancyPercent, 0.7, "K=1 occupancy tracks P_FA=1%")
+	assert.InDelta(t, -75.0, statsK1[0].MeanDB, 0.2, "MeanDB must reflect linear mean power")
+
+	// Averaging K=4 and K=16 consecutive passes on raw K=1 data with derived Gamma(K, 1) margin.
+	for _, k := range []int{4, 16} {
+		opts := Options{NoiseFloorPercentile: 25, AveragingCount: k, FalseAlarmRate: 0.01}
+		stats := Analyze(binsK1, []Band{band}, opts)
+		require.Len(t, stats, 1)
+		assert.Equal(t, k, stats[0].AveragingCount)
+		assert.InDelta(t, 1.0, stats[0].OccupancyPercent, 1.2, "K=%d averaged occupancy tracks P_FA=1%%", k)
+		assert.InDelta(t, -75.0, stats[0].MeanDB, 0.2, "K=%d linear mean preserved", k)
+	}
 }

@@ -69,13 +69,18 @@ type Emission struct {
 	Confidence       float64       `json:"confidence"`
 }
 
-// ClassifyOptions tunes detection and the class boundaries. The defaults are
-// heuristics to validate against real captures, not calibrated thresholds.
+// ClassifyOptions tunes detection and the class boundaries.
 type ClassifyOptions struct {
 	Options
-	// PresentDutyPercent is the minimum fraction of samples above a bin's own
-	// threshold for the bin to count as carrying an emitter (not just noise).
+	// PresentDutyPercent is an optional minimum fraction of samples above
+	// threshold for a bin to count as carrying an emitter. When PresenceAlpha
+	// and FalseAlarmRate are set, a bin must also clear the Bonferroni-corrected
+	// binomial presence bar P(Binomial(T, P_FA) >= c) <= alpha / B.
 	PresentDutyPercent float64
+	// PresenceAlpha is the family-wise false-alarm rate across the band's bins
+	// for the binomial presence test (default 0.05). Set <= 0 to rely solely on
+	// PresentDutyPercent.
+	PresenceAlpha float64
 	// SustainedDutyPercent is the duty above which a narrow emission is
 	// continuous rather than packet-shaped.
 	SustainedDutyPercent float64
@@ -84,16 +89,15 @@ type ClassifyOptions struct {
 	WidebandHz float64
 }
 
-// DefaultClassifyOptions is a reasonable starting point: detection uses a
-// band-wide noise floor plus a 10 dB margin (stricter than occupancy, so noise
-// jitter does not read as a signal), a bin carries an emitter if it is above that
-// threshold in at least 5% of samples, an emission wider than 1.5 MHz is
-// wideband, and a narrow emission held above 60% of the time is continuous rather
-// than packet-shaped.
+// DefaultClassifyOptions uses the Gamma(K, 1) margin for K=1 and P_FA=1%
+// (~12.04 dB above the 25th-percentile floor) paired with a Bonferroni binomial
+// presence bar (alpha = 0.05 across in-band bins). An emission wider than
+// 1.5 MHz is wideband, and a narrow emission held above 60% duty is continuous
+// rather than packet-shaped.
 func DefaultClassifyOptions() ClassifyOptions {
 	return ClassifyOptions{
-		Options:              Options{ThresholdMarginDB: 10, NoiseFloorPercentile: 25},
-		PresentDutyPercent:   5,
+		Options:              DefaultOptions(),
+		PresenceAlpha:        DefaultPresenceAlpha,
 		SustainedDutyPercent: 60,
 		WidebandHz:           1_500_000,
 	}
@@ -142,6 +146,9 @@ type binFeature struct {
 // bandwidth and duty. A band with too little data yields no emissions rather than
 // a guess.
 func Classify(series []BinSeries, band Band, opts ClassifyOptions) []Emission {
+	if opts.AveragingCount > 1 {
+		series = AveragePasses(series, opts.AveragingCount)
+	}
 	inBand := make([]BinSeries, 0, len(series))
 	for _, s := range series {
 		if s.FreqHz < band.LowHz || s.FreqHz >= band.HighHz || len(s.Powers) == 0 {
@@ -153,24 +160,26 @@ func Classify(series []BinSeries, band Band, opts ClassifyOptions) []Emission {
 		return nil
 	}
 
-	// Band noise floor from per-bin quiet levels: each bin's own low percentile is
-	// its quiet baseline, and a low percentile across those bins is the band's
-	// noise floor. This is robust two ways at once. A zero-variance continuous
-	// carrier is still detected, because it reads high against the quiet bins
-	// (its own per-bin floor is high, but the floor is taken across bins). And a
-	// wideband emitter covering most of the band no longer hides itself: pooling
-	// every freq-by-time sample would let a signal that is the majority of the
-	// pool raise the percentile up into the signal, but taking the quiet level
-	// across bins keeps the reference at the still-quiet bins. The one case this
-	// cannot see is a continuous emitter covering the entire band at once, which
-	// leaves no in-band quiet reference at all; relative thresholding cannot
-	// detect that, and it is a documented limit.
-	perBinFloor := make([]float64, len(inBand))
-	for i, s := range inBand {
-		perBinFloor[i] = percentile(s.Powers, opts.NoiseFloorPercentile)
+	// Band noise floor from the requested low percentile across all in-band
+	// frequency-time samples. Pooling every sample keeps the floor estimate
+	// unbiased for the Gamma(K, 1) noise distribution (unlike taking a low
+	// percentile of per-bin low percentiles, which biases the threshold downward
+	// on single-FFT noise and inflates false alarms) while staying anchored to
+	// quiet samples as long as fewer than (100 - NoiseFloorPercentile)% of
+	// frequency-time cells carry signal. A continuous emitter covering more than
+	// that share of the band leaves no quiet reference; relative thresholding
+	// cannot detect that, and it is a documented limit.
+	totalSamples := 0
+	for _, s := range inBand {
+		totalSamples += len(s.Powers)
 	}
-	threshold := percentile(perBinFloor, opts.NoiseFloorPercentile) + opts.ThresholdMarginDB
+	pooled := make([]float64, 0, totalSamples)
+	for _, s := range inBand {
+		pooled = append(pooled, s.Powers...)
+	}
+	threshold := percentile(pooled, opts.NoiseFloorPercentile) + resolveMarginDB(opts.Options)
 
+	useBinomial := opts.PresenceAlpha > 0 && opts.FalseAlarmRate > 0
 	feats := make([]binFeature, 0, len(inBand))
 	for _, s := range inBand {
 		above := 0
@@ -184,11 +193,21 @@ func Classify(series []BinSeries, band Band, opts ClassifyOptions) []Emission {
 			}
 		}
 		duty := float64(above) / float64(len(s.Powers)) * 100
+		present := true
+		if useBinomial {
+			minCount := MinPresentCount(len(s.Powers), opts.FalseAlarmRate, opts.PresenceAlpha, len(inBand))
+			present = above >= minCount
+		}
+		if opts.PresentDutyPercent > 0 {
+			present = present && duty >= opts.PresentDutyPercent
+		} else if !useBinomial {
+			present = above > 0
+		}
 		feats = append(feats, binFeature{
 			freqHz:  s.FreqHz,
 			duty:    duty,
 			peakDB:  peak,
-			present: duty >= opts.PresentDutyPercent,
+			present: present,
 		})
 	}
 	step := gridStep(feats)
@@ -278,9 +297,16 @@ func buildEmission(run []binFeature, opts ClassifyOptions) Emission {
 // decision boundaries and when a single bin makes the width ambiguous.
 func classify(bandwidthHz, dutyPercent float64, binCount int, opts ClassifyOptions) (EmissionClass, float64) {
 	if bandwidthHz >= opts.WidebandHz {
-		// Confidence grows with how far past the wideband threshold it spans.
-		conf := clamp(bandwidthHz/opts.WidebandHz-1, 0.5, 1)
-		return ClassWideband, conf
+		// Confidence reflects both evidence strength (duty relative to sustained)
+		// and bandwidth past the wideband threshold, so weak marginal runs never
+		// report 1.00 solely from width.
+		sustained := opts.SustainedDutyPercent
+		if sustained <= 0 {
+			sustained = 60
+		}
+		dutyFactor := clamp(dutyPercent/sustained, 0.1, 1)
+		widthFactor := clamp(bandwidthHz/(2*opts.WidebandHz), 0.5, 1)
+		return ClassWideband, dutyFactor * widthFactor
 	}
 	// A single-bin emission has no measured width, so narrow-band shape is less
 	// certain; cap its confidence.
