@@ -297,3 +297,29 @@ func TestOutputMarshalsStableShape(t *testing.T) {
 		assert.Contains(t, air, k)
 	}
 }
+
+func TestRunHourlyRate64NodeFleetJSON(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("apiVersion: intent.nephmesh.io/v1alpha1\nkind: CommunicationIntent\nmetadata:\n  name: fleet-64\nspec:\n  region: US\n  role: CLIENT\n  approvedModemPresets: [LONG_FAST]\n  expectedTraffic:\n    messagesPerHourPerNode: 1\n    payloadBytes: 40\n  nodes:\n")
+	for i := 0; i < 64; i++ {
+		b.WriteString("    - name: n")
+		b.WriteByte(byte('a' + i/26))
+		b.WriteByte(byte('a' + i%26))
+		b.WriteString("\n      connection: {tcp: {host: 10.0.0.1}}\n")
+	}
+	out, err := Run([]byte(b.String()))
+	require.NoError(t, err)
+	assert.True(t, out.Feasible)
+	assert.Empty(t, out.Warnings, "messagesPerHourPerNode must be recognized without unknown-field warnings")
+	assert.Equal(t, 64, out.NodeCount)
+	require.True(t, out.Airtime.Evaluated)
+	require.NotNil(t, out.Airtime.WithinBudget)
+	assert.True(t, *out.Airtime.WithinBudget)
+	assert.Equal(t, 1, out.Airtime.PredictedUtilizationPercent)
+	assert.Contains(t, out.Airtime.Message, "1.2%")
+
+	raw, err := json.Marshal(out)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"withinBudget":true`)
+	assert.NotContains(t, string(raw), "for certain")
+}

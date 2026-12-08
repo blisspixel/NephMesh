@@ -42,6 +42,8 @@ const (
 	maxChannelIndex      = 7
 	minMessagesPerMinute = 1
 	maxMessagesPerMinute = 600
+	minMessagesPerHour   = 1
+	maxMessagesPerHour   = 36000
 	maxPayloadBytes      = 237
 	maxNodes             = 64
 	maxNodeNameLen       = 253
@@ -154,9 +156,19 @@ func validateTraffic(traffic *intentv1alpha1.ExpectedTraffic) (string, string) {
 	if traffic == nil {
 		return "", ""
 	}
-	rate := traffic.MessagesPerMinutePerNode
-	if rate < minMessagesPerMinute || rate > maxMessagesPerMinute {
-		return intentv1alpha1.ReasonMessagesPerMinuteOutOfRange, fmt.Sprintf("expectedTraffic.messagesPerMinutePerNode %d is outside %d..%d", rate, minMessagesPerMinute, maxMessagesPerMinute)
+	perMin := traffic.MessagesPerMinutePerNode
+	perHour := traffic.MessagesPerHourPerNode
+	if perMin != 0 && perHour != 0 {
+		return intentv1alpha1.ReasonConflictingTrafficRates, "expectedTraffic must set only one of messagesPerMinutePerNode or messagesPerHourPerNode"
+	}
+	if perHour != 0 {
+		if perHour < minMessagesPerHour || perHour > maxMessagesPerHour {
+			return intentv1alpha1.ReasonMessagesPerHourOutOfRange, fmt.Sprintf("expectedTraffic.messagesPerHourPerNode %d is outside %d..%d", perHour, minMessagesPerHour, maxMessagesPerHour)
+		}
+	} else {
+		if perMin < minMessagesPerMinute || perMin > maxMessagesPerMinute {
+			return intentv1alpha1.ReasonMessagesPerMinuteOutOfRange, fmt.Sprintf("expectedTraffic.messagesPerMinutePerNode %d is outside %d..%d (or set messagesPerHourPerNode in %d..%d)", perMin, minMessagesPerMinute, maxMessagesPerMinute, minMessagesPerHour, maxMessagesPerHour)
+		}
 	}
 	// 0 means the field was omitted (see the file comment). A negative value or
 	// a value past the Meshtastic maximum payload is a CRD refusal.

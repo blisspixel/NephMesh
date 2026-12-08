@@ -24,6 +24,7 @@ package reconcile
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"time"
 
 	meshv1alpha1 "github.com/blisspixel/nephmesh/api/mesh/v1alpha1"
@@ -90,24 +91,91 @@ type Outcome struct {
 	// did not include a complete channel set. Converge does not
 	// treat that as missing-channel drift, which would apply-and-reboot forever.
 	ChannelsUnobserved bool
+	// UnobservedAttempts tracks consecutive ChannelsUnobserved outcomes so
+	// polling backs off toward DriftCheckInterval instead of hammering the
+	// single-client device API every ReconnectBackoff.
+	UnobservedAttempts int32
 }
 
 // State is the reconcile memory Converge needs from the previous step: whether a
-// reboot was pending, how many consecutive applies have not yet converged, and
-// the last-applied MQTT password Secret reference (write-only on the device).
+// reboot was pending, how many consecutive applies have not yet converged,
+// consecutive unobserved channel reads, and the last-applied MQTT password
+// Secret reference (write-only on the device).
 type State struct {
-	RebootPending   bool
-	ApplyAttempts   int32
-	MQTTPasswordRef string
+	RebootPending      bool
+	ApplyAttempts      int32
+	UnobservedAttempts int32
+	MQTTPasswordRef    string
 }
 
 // NextState is the State to feed the next Converge call.
 func (o Outcome) NextState() State {
 	return State{
-		RebootPending:   o.RebootPending,
-		ApplyAttempts:   o.ApplyAttempts,
-		MQTTPasswordRef: o.MQTTPasswordRef,
+		RebootPending:      o.RebootPending,
+		ApplyAttempts:      o.ApplyAttempts,
+		UnobservedAttempts: o.UnobservedAttempts,
+		MQTTPasswordRef:    o.MQTTPasswordRef,
 	}
+}
+
+// UnobservedBackoff returns the requeue delay for consecutive
+// ChannelsUnobserved outcomes: starts at ReconnectBackoff (10s), doubles on
+// each consecutive attempt up to DriftCheckInterval (5m), and adds up to 10%
+// jitter for attempt >= 2.
+func UnobservedBackoff(attempt int32) time.Duration {
+	if attempt <= 1 {
+		return ReconnectBackoff
+	}
+	return unobservedBackoffWithJitter(attempt, rand.Float64())
+}
+
+// unobservedBackoffWithJitter computes deterministic backoff given a jitter
+// sample in [0, 1) so tests can verify both the doubling curve and the cap.
+func unobservedBackoffWithJitter(attempt int32, jitterSample float64) time.Duration {
+	if attempt <= 1 {
+		return ReconnectBackoff
+	}
+	delay := ReconnectBackoff
+	for i := int32(1); i < attempt && delay < DriftCheckInterval; i++ {
+		delay *= 2
+		if delay > DriftCheckInterval {
+			delay = DriftCheckInterval
+		}
+	}
+	if jitterSample < 0 {
+		jitterSample = 0
+	}
+	if jitterSample > 1 {
+		jitterSample = 1
+	}
+	jitter := time.Duration(float64(delay) * 0.1 * jitterSample)
+	return delay + jitter
+}
+
+// UnobservedAttemptsFromElapsed maps the elapsed time since a node entered
+// ChannelsUnobserved to the corresponding consecutive attempt count so a
+// stateless controller can back off using the condition's LastTransitionTime.
+func UnobservedAttemptsFromElapsed(elapsed time.Duration) int32 {
+	if elapsed < 0 {
+		return 0
+	}
+	var attempts int32 = 1
+	step := ReconnectBackoff
+	spent := time.Duration(0)
+	for attempts < 30 {
+		spent += step
+		if elapsed < spent {
+			break
+		}
+		attempts++
+		if step < DriftCheckInterval {
+			step *= 2
+			if step > DriftCheckInterval {
+				step = DriftCheckInterval
+			}
+		}
+	}
+	return attempts
 }
 
 // DesiredChannels is what Converge needs to reconcile channels: the comparable
@@ -227,11 +295,13 @@ func Converge(ctx context.Context, dev device.Client, desired map[string]any, ch
 	// not report Ready. Handle this before the apply bound: unobserved is not
 	// an apply, so a leftover attempt count must not hide it as Degraded.
 	if channelsUnknown && scalarConverged {
+		nextUnobserved := prior.UnobservedAttempts + 1
 		return Outcome{
 			Reachable: true, ConfigInSync: true, Ready: false,
 			Reason:             meshv1alpha1.ReasonChannelsUnobserved,
-			Requeue:            ReconnectBackoff,
+			Requeue:            UnobservedBackoff(nextUnobserved),
 			ApplyAttempts:      prior.ApplyAttempts,
+			UnobservedAttempts: nextUnobserved,
 			Info:               info,
 			LiveChannels:       liveChannels,
 			CurrentModemPreset: currentPreset,

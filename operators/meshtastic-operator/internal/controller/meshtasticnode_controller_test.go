@@ -536,6 +536,8 @@ func TestAirtimeBudgetCondition(t *testing.T) {
 	assert.Equal(t, metav1.ConditionFalse, c.Status)
 	assert.Equal(t, meshv1alpha1.ReasonAirtimeBudgetExceeded, c.Reason)
 	assert.Contains(t, c.Message, "SHORT_FAST to LONG_SLOW")
+	assert.Contains(t, c.Message, "40-byte payload")
+	assert.Contains(t, c.Message, "20-253 on-air bytes")
 
 	// Once that change converges (current == desired), the stale False is cleared,
 	// not left lingering.
@@ -787,4 +789,53 @@ func TestDisabledMQTTIgnoresMissingPasswordSecret(t *testing.T) {
 	require.NoError(t, c.Get(context.Background(), request().NamespacedName, &got))
 	assert.Empty(t, got.Status.LastAppliedMQTTPasswordRef)
 	assert.True(t, meta.IsStatusConditionTrue(got.Status.Conditions, meshv1alpha1.ConditionRebootPending))
+}
+
+// unobservedChannelsClient returns a scalar-converged export with no channels key.
+type unobservedChannelsClient struct{ live map[string]any }
+
+func (c unobservedChannelsClient) ExportConfig(context.Context) (map[string]any, error) {
+	return c.live, nil
+}
+func (c unobservedChannelsClient) Apply(context.Context, map[string]any) error { return nil }
+func (c unobservedChannelsClient) Reboot(context.Context) error                { return nil }
+func (c unobservedChannelsClient) Info(context.Context) (device.Info, error) {
+	return device.Info{NodeID: "!6e000001"}, nil
+}
+func (c unobservedChannelsClient) ApplyChannels(context.Context, []device.ChannelWrite) error {
+	return nil
+}
+
+func TestChannelsUnobservedBackoffResetsOnGenerationChange(t *testing.T) {
+	node := newNode()
+	node.Finalizers = []string{meshv1alpha1.Finalizer}
+	node.Generation = 1
+	node.Status.ObservedGeneration = 1
+	node.Status.LastBoundSecretsRef = config.BoundSecretsRef(config.SecretBinding{}, nil)
+	// Pretend ChannelsInSync has been Unknown/ChannelsUnobserved for 3 minutes.
+	node.Status.Conditions = []metav1.Condition{{
+		Type:               meshv1alpha1.ConditionChannelsInSync,
+		Status:             metav1.ConditionUnknown,
+		Reason:             meshv1alpha1.ReasonChannelsUnobserved,
+		ObservedGeneration: 1,
+		LastTransitionTime: metav1.NewTime(time.Now().Add(-3 * time.Minute)),
+	}}
+	r, c := reconcilerFor(t, node, func(context.Context, *meshv1alpha1.MeshtasticNode) (device.Client, error) {
+		return unobservedChannelsClient{live: desiredUS()}, nil
+	})
+	res, err := r.Reconcile(context.Background(), request())
+	require.NoError(t, err)
+	assert.Greater(t, res.RequeueAfter, reconcile.ReconnectBackoff,
+		"repeated ChannelsUnobserved must back off beyond ReconnectBackoff")
+	assert.LessOrEqual(t, res.RequeueAfter, reconcile.DriftCheckInterval+reconcile.DriftCheckInterval/10)
+
+	// A spec generation change resets the backoff to ReconnectBackoff.
+	var updated meshv1alpha1.MeshtasticNode
+	require.NoError(t, c.Get(context.Background(), request().NamespacedName, &updated))
+	updated.Generation = 2
+	require.NoError(t, c.Update(context.Background(), &updated))
+	res2, err := r.Reconcile(context.Background(), request())
+	require.NoError(t, err)
+	assert.Equal(t, reconcile.ReconnectBackoff, res2.RequeueAfter,
+		"a generation change must reset the ChannelsUnobserved backoff")
 }

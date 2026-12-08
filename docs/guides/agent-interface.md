@@ -34,8 +34,12 @@ see `examples/regional-intent.yaml`). Output is a stable JSON object:
 
 `feasible` and `airtime.withinBudget` are distinct verdicts: an intent can be
 renderable but over the airtime budget. The airtime number is a conservative
-floor (mesh rebroadcast ignored), so `withinBudget: false` is authoritative while
-`true` is advisory. When airtime was not evaluated, `withinBudget` is null.
+floor at the declared rate if all nodes share one channel (mesh rebroadcast
+ignored): `withinBudget: false` means the floor already exceeds the ceiling
+under those assumptions, while `true` is advisory because real flooding
+utilization is higher. Declare `expectedTraffic` with either
+`messagesPerMinutePerNode` (1..600) or `messagesPerHourPerNode` (1..36000) for
+sub-1-per-minute fleets. When airtime was not evaluated, `withinBudget` is null.
 Read `evaluated` first: null means the fleet was not checked, not that it is
 over budget.
 

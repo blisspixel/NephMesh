@@ -49,8 +49,9 @@ type Result struct {
 
 // AirtimeResult is the fleet airtime verdict. Evaluated is false when the intent
 // declares no expectedTraffic. When evaluated, PredictedUtilizationPercent is a
-// conservative floor (rebroadcast ignored), so WithinBudget=false is
-// authoritative and WithinBudget=true is advisory.
+// conservative floor at the declared rate if all nodes share one channel
+// (rebroadcast ignored), so WithinBudget=false holds under those assumptions
+// and WithinBudget=true is advisory.
 type AirtimeResult struct {
 	Evaluated                   bool
 	WithinBudget                bool
@@ -117,8 +118,9 @@ func Compile(spec intentv1alpha1.CommunicationIntentSpec) Result {
 // evaluateAirtime estimates whether the rendered fleet fits the channel's airtime
 // budget. It runs only when the intent declares expectedTraffic; otherwise it
 // reports NotEvaluated rather than guessing at the offered load. The estimate is
-// the conservative floor from the airtime model (rebroadcast ignored), so an
-// over-budget verdict is authoritative and a within-budget one is advisory.
+// the conservative floor from the airtime model at the declared rate if all
+// nodes share one channel (rebroadcast ignored), so a within-budget verdict is
+// advisory and the device's measured airtime stays the ground truth.
 func evaluateAirtime(spec intentv1alpha1.CommunicationIntentSpec, preset string, nodeCount int) AirtimeResult {
 	if spec.ExpectedTraffic == nil {
 		return AirtimeResult{
@@ -126,12 +128,14 @@ func evaluateAirtime(spec intentv1alpha1.CommunicationIntentSpec, preset string,
 			Message: "no expectedTraffic declared; fleet airtime not evaluated",
 		}
 	}
-	// validate already rejects a non-positive rate. Keep the guard so a missed
-	// check cannot fall through to a reassuring but meaningless "within budget, 0%".
-	if spec.ExpectedTraffic.MessagesPerMinutePerNode <= 0 {
+	perMin := spec.ExpectedTraffic.MessagesPerMinutePerNode
+	perHour := spec.ExpectedTraffic.MessagesPerHourPerNode
+	// validate already rejects missing, conflicting, or non-positive rates. Keep
+	// the guard so a missed check cannot fall through to a reassuring "0%".
+	if (perMin <= 0 && perHour <= 0) || (perMin > 0 && perHour > 0) {
 		return AirtimeResult{
 			Reason:  intentv1alpha1.ReasonAirtimeNotEvaluated,
-			Message: "expectedTraffic.messagesPerMinutePerNode must be >= 1; fleet airtime not evaluated",
+			Message: "expectedTraffic must declare exactly one positive rate (messagesPerMinutePerNode or messagesPerHourPerNode); fleet airtime not evaluated",
 		}
 	}
 
@@ -139,7 +143,13 @@ func evaluateAirtime(spec intentv1alpha1.CommunicationIntentSpec, preset string,
 	if payload <= 0 {
 		payload = airtime.RepresentativeFramePayloadBytes
 	}
-	percent, ok := airtime.FleetChannelUtilizationPercent(preset, nodeCount, spec.ExpectedTraffic.MessagesPerMinutePerNode, payload)
+	var percent float64
+	var ok bool
+	if perHour > 0 {
+		percent, ok = airtime.FleetChannelUtilizationPercentPerHour(preset, nodeCount, perHour, payload)
+	} else {
+		percent, ok = airtime.FleetChannelUtilizationPercent(preset, nodeCount, perMin, payload)
+	}
 	if !ok {
 		// The preset was already validated as known above, so this is unreachable
 		// in practice; report it rather than claim a spurious verdict.
@@ -164,7 +174,7 @@ func evaluateAirtime(spec intentv1alpha1.CommunicationIntentSpec, preset string,
 	} else {
 		res.Reason = intentv1alpha1.ReasonOverBudget
 		res.Message = fmt.Sprintf(
-			"estimated channel utilization floor is %.1f%%, over the %.0f%% ceiling by the conservative floor alone (rebroadcast ignored), so the fleet is over budget for certain; reduce nodes or message rate, or choose a faster preset",
+			"estimated channel utilization floor is %.1f%%, exceeding the %.0f%% ceiling at the declared rate if all nodes share one channel (rebroadcast ignored); reduce nodes or message rate, or choose a faster preset",
 			percent, airtime.RecommendedChannelUtilizationPercent)
 	}
 	return res

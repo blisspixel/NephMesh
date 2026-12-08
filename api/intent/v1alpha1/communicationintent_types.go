@@ -82,15 +82,26 @@ type CommunicationIntentSpec struct {
 // ExpectedTraffic is the offered application load used to estimate fleet airtime.
 // The estimate is a conservative floor: it counts each originated message once
 // and ignores Meshtastic's flood rebroadcast, so real channel utilization is
-// higher. An over-budget verdict is therefore authoritative; within-budget is
-// necessary but not sufficient, and the device's measured airtime stays the
+// higher when all nodes share one channel at the declared rate. Within-budget
+// is necessary but not sufficient, and the device's measured airtime stays the
 // ground truth.
+// +kubebuilder:validation:XValidation:rule="has(self.messagesPerMinutePerNode) != has(self.messagesPerHourPerNode)",message="expectedTraffic must set exactly one of messagesPerMinutePerNode or messagesPerHourPerNode"
 type ExpectedTraffic struct {
 	// messagesPerMinutePerNode is the application messages each node originates per
-	// minute. The estimate assumes every node offers this load.
+	// minute. Mutually exclusive with messagesPerHourPerNode.
+	// +optional
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=600
-	MessagesPerMinutePerNode int `json:"messagesPerMinutePerNode"`
+	MessagesPerMinutePerNode int `json:"messagesPerMinutePerNode,omitempty"`
+
+	// messagesPerHourPerNode is the application messages each node originates per
+	// hour, for low-rate fleets (such as firmware-default telemetry and position
+	// intervals below 1 message/minute). Mutually exclusive with
+	// messagesPerMinutePerNode.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=36000
+	MessagesPerHourPerNode int `json:"messagesPerHourPerNode,omitempty"`
 
 	// payloadBytes is the representative application payload per message. It
 	// defaults to a representative size when unset, and is capped at the
@@ -182,6 +193,8 @@ const (
 	ReasonChannelNameTooLong          = "ChannelNameTooLong"
 	ReasonPSKSecretKeyRequired        = "PSKSecretKeyRequired"
 	ReasonMessagesPerMinuteOutOfRange = "MessagesPerMinuteOutOfRange"
+	ReasonMessagesPerHourOutOfRange   = "MessagesPerHourOutOfRange"
+	ReasonConflictingTrafficRates     = "ConflictingTrafficRates"
 	ReasonPayloadBytesOutOfRange      = "PayloadBytesOutOfRange"
 	ReasonTooManyNodes                = "TooManyNodes"
 	ReasonNodeNameInvalid             = "NodeNameInvalid"

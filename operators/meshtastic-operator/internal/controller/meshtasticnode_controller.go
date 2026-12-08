@@ -140,11 +140,17 @@ func (r *MeshtasticNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		ApplyAttempts:   node.Status.ApplyAttempts,
 		MQTTPasswordRef: node.Status.LastAppliedMQTTPasswordRef,
 	}
+	if cond := meta.FindStatusCondition(node.Status.Conditions, meshv1alpha1.ConditionChannelsInSync); cond != nil &&
+		cond.Status == metav1.ConditionUnknown &&
+		cond.Reason == meshv1alpha1.ReasonChannelsUnobserved {
+		prior.UnobservedAttempts = reconcile.UnobservedAttemptsFromElapsed(time.Since(cond.LastTransitionTime.Time))
+	}
 	// A new spec generation or a Secret-only change is a new desired state:
-	// reset the apply bound so a Degraded node is retried after the user
-	// fixes the field or Secret that would not converge.
+	// reset the apply bound and unobserved backoff so a Degraded or backed-off
+	// node is retried promptly after the user fixes the field or Secret.
 	if node.Generation != node.Status.ObservedGeneration || secretsRef != node.Status.LastBoundSecretsRef {
 		prior.ApplyAttempts = 0
+		prior.UnobservedAttempts = 0
 	}
 	priorDegraded := meta.IsStatusConditionTrue(node.Status.Conditions, meshv1alpha1.ConditionDegraded)
 	priorReachable := meta.IsStatusConditionTrue(node.Status.Conditions, meshv1alpha1.ConditionReachable)
@@ -577,13 +583,23 @@ func applyAirtimeBudget(node *meshv1alpha1.MeshtasticNode, currentPreset string,
 		status = metav1.ConditionFalse
 		reason = meshv1alpha1.ReasonAirtimeBudgetExceeded
 	}
+	msg := fmt.Sprintf("changing modem preset %s to %s is predicted to move channel utilization from %.1f%% to ~%.1f%% at %d-byte payload (ceiling %.0f%%)",
+		currentPreset, desiredPreset, *info.ChannelUtilization, predicted,
+		airtime.RepresentativeFramePayloadBytes, airtime.RecommendedChannelUtilizationPercent)
+	if minRatio, maxRatio, hasRange := airtime.PresetTimeOnAirRatioRange(currentPreset, desiredPreset); hasRange {
+		msg = fmt.Sprintf("changing modem preset %s to %s is predicted to move channel utilization from %.1f%% to ~%.1f%% at %d-byte payload (range %.1f%%-%.1f%% over %d-%d on-air bytes; ceiling %.0f%%)",
+			currentPreset, desiredPreset, *info.ChannelUtilization, predicted,
+			airtime.RepresentativeFramePayloadBytes,
+			*info.ChannelUtilization*minRatio, *info.ChannelUtilization*maxRatio,
+			airtime.MinOnAirFrameBytes, airtime.MaxOnAirFrameBytes,
+			airtime.RecommendedChannelUtilizationPercent)
+	}
 	meta.SetStatusCondition(&node.Status.Conditions, metav1.Condition{
 		Type:               meshv1alpha1.ConditionAirtimeBudget,
 		Status:             status,
 		Reason:             reason,
 		ObservedGeneration: gen,
-		Message: fmt.Sprintf("changing modem preset %s to %s is predicted to move channel utilization from %.1f%% to ~%.1f%% (ceiling %.0f%%)",
-			currentPreset, desiredPreset, *info.ChannelUtilization, predicted, airtime.RecommendedChannelUtilizationPercent),
+		Message:            msg,
 	})
 }
 

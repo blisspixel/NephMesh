@@ -159,3 +159,108 @@ func TestLongPresetsUseCodingRate48(t *testing.T) {
 	assert.InDelta(t, 3022.8, ms, 5.0, "LONG_SLOW time-on-air must reflect 4/8 coding")
 	assert.Greater(t, ms, 2900.0, "a regression to 4/5 coding (~2236 ms) would fail this")
 }
+
+func TestFleetChannelUtilizationPerHourMatchesDefaultFleet(t *testing.T) {
+	// 64 nodes on LONG_FAST at 1 message per hour per node with 40-byte payloads
+	// (~56 bytes on air) is about 1.2% of the channel and within budget.
+	got, ok := FleetChannelUtilizationPercentPerHour("LONG_FAST", 64, 1, 40)
+	assert.True(t, ok)
+	assert.InDelta(t, 1.2, got, 0.1)
+	assert.True(t, WithinChannelBudget(got))
+
+	// 60 messages per hour equals 1 message per minute.
+	perMin, ok := FleetChannelUtilizationPercent("LONG_FAST", 64, 1, 40)
+	assert.True(t, ok)
+	perHour, ok := FleetChannelUtilizationPercentPerHour("LONG_FAST", 64, 60, 40)
+	assert.True(t, ok)
+	assert.InDelta(t, perMin, perHour, 1e-9)
+
+	// Unknown preset and zero-traffic guards.
+	_, ok = FleetChannelUtilizationPercentPerHour("NOPE", 64, 1, 40)
+	assert.False(t, ok)
+	zero, ok := FleetChannelUtilizationPercentPerHour("LONG_FAST", 64, 0, 40)
+	assert.True(t, ok)
+	assert.Equal(t, 0.0, zero)
+}
+
+func TestPresetTimeOnAirRatioRange(t *testing.T) {
+	// Pin the five reference on-air frame sizes (20, 36, 56, 90, 253 B) and
+	// verify PresetTimeOnAirRatioRange across every size in 20..253 B.
+	sizes := []int{20, 36, 56, 90, 253}
+	cases := []struct {
+		desired      string
+		sampleRatios []float64
+		wantMin      float64
+		wantMax      float64
+	}{
+		{"LONG_MODERATE", []float64{2.83, 2.92, 3.18, 3.32, 3.75}, 2.83, 3.75},
+		{"LONG_SLOW", []float64{4.99, 5.83, 5.97, 6.08, 6.76}, 4.99, 6.79},
+		{"MEDIUM_SLOW", []float64{0.55, 0.54, 0.53, 0.54, 0.55}, 0.50, 0.564},
+	}
+	for _, tc := range cases {
+		t.Run(tc.desired, func(t *testing.T) {
+			for i, sz := range sizes {
+				cur, ok1 := PresetTimeOnAir("LONG_FAST", sz)
+				des, ok2 := PresetTimeOnAir(tc.desired, sz)
+				assert.True(t, ok1 && ok2)
+				assert.InDelta(t, tc.sampleRatios[i], float64(des)/float64(cur), 0.01)
+			}
+			minR, maxR, ok := PresetTimeOnAirRatioRange("LONG_FAST", tc.desired)
+			assert.True(t, ok)
+			assert.InDelta(t, tc.wantMin, minR, 0.01)
+			assert.InDelta(t, tc.wantMax, maxR, 0.01)
+			assert.LessOrEqual(t, minR, maxR)
+		})
+	}
+	_, _, ok := PresetTimeOnAirRatioRange("NOPE", "LONG_FAST")
+	assert.False(t, ok)
+	_, _, ok = PresetTimeOnAirRatioRange("LONG_FAST", "NOPE")
+	assert.False(t, ok)
+}
+
+func TestExpectedSlotHzMatchesFirmwareTable(t *testing.T) {
+	// Reference table from Meshtastic firmware develop 738cf60
+	// (src/mesh/RadioInterface.cpp, US 902-928 MHz, empty primary channel name).
+	cases := []struct {
+		preset   string
+		numSlots int
+		slot     int
+		freqHz   float64
+	}{
+		{"LONG_FAST", 104, 19, 906.875e6},
+		{"LONG_MODERATE", 208, 5, 902.6875e6},
+		{"LONG_SLOW", 208, 26, 905.3125e6},
+		{"MEDIUM_SLOW", 104, 51, 914.875e6},
+		{"MEDIUM_FAST", 104, 44, 913.125e6},
+	}
+	for _, tc := range cases {
+		t.Run(tc.preset, func(t *testing.T) {
+			freqHz, slot, numSlots, ok := ExpectedSlotHz("US", tc.preset, "")
+			assert.True(t, ok)
+			assert.Equal(t, tc.numSlots, numSlots)
+			assert.Equal(t, tc.slot, slot)
+			assert.InDelta(t, tc.freqHz, freqHz, 1.0)
+		})
+	}
+
+	// EU_868 has 1 slot at 250 kHz centered at 869.525 MHz.
+	freqHz, slot, numSlots, ok := ExpectedSlotHz("EU_868", "LONG_FAST", "")
+	assert.True(t, ok)
+	assert.Equal(t, 1, numSlots)
+	assert.Equal(t, 0, slot)
+	assert.InDelta(t, 869.525e6, freqHz, 1.0)
+
+	// Custom primary channel name hashes that name instead of the preset name.
+	customHz, customSlot, customTotal, ok := ExpectedSlotHz("US", "LONG_FAST", "relief")
+	assert.True(t, ok)
+	assert.Equal(t, 104, customTotal)
+	assert.NotEqual(t, 19, customSlot)
+	assert.GreaterOrEqual(t, customHz, 902e6)
+	assert.Less(t, customHz, 928e6)
+
+	// Unknown region or preset returns ok=false.
+	_, _, _, ok = ExpectedSlotHz("MARS", "LONG_FAST", "")
+	assert.False(t, ok)
+	_, _, _, ok = ExpectedSlotHz("US", "NOPE", "")
+	assert.False(t, ok)
+}

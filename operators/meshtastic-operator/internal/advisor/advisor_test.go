@@ -56,6 +56,20 @@ func TestBuildPromptIncludesTheSituation(t *testing.T) {
 	}
 }
 
+func TestBuildPromptSeparatesBandOccupancyFromChannelGuideline(t *testing.T) {
+	p := buildPrompt(sampleSituation())
+	want := "Sensed spectrum for band ism-915-us (902-928 MHz):\n" +
+		"  band occupancy 34.0% (fraction of frequency-time cells above threshold across the whole band), noise floor -69.0 dB, peak -17.0 dB at 906.500 MHz.\n" +
+		"Classified emissions (packet = LoRa-like mesh traffic, continuous/wideband = possible interference):\n" +
+		"  - packet at 906.500 MHz, 250 kHz wide, duty 12%, peak -17.0 dB, confidence 0.80\n" +
+		"Current modem preset: LONG_FAST. Region: US. Approved presets: LONG_FAST, MEDIUM_SLOW.\n" +
+		"Single-channel LoRa utilization guideline: <= 25% (applies to one LoRa channel's device channelUtilization, not whole-band occupancy).\n\n" +
+		"Recommend one action. Reply with JSON only:\n" +
+		`{"action":"hold|change_preset|investigate","targetPreset":"<an approved preset, only if action is change_preset>","rationale":"<one or two sentences>","confidence":"low|medium|high"}`
+	assert.Equal(t, want, p)
+	assert.NotContains(t, p, "recommended ceiling")
+}
+
 func TestAdviseParsesAValidRecommendation(t *testing.T) {
 	llm := &stubLLM{reply: `{"action":"hold","rationale":"packet traffic within budget","confidence":"high"}`}
 	rec, raw, err := New(llm).Advise(context.Background(), sampleSituation())

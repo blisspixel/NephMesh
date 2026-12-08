@@ -139,25 +139,65 @@ func Healthy(channelUtilizationPercent, airUtilTxPercent float64) bool {
 }
 
 // RepresentativeFramePayloadBytes is a typical Meshtastic application payload,
-// used to compare presets by time-on-air. The ratio of two presets' time-on-air
-// is only weakly payload-dependent, so a representative size is enough to predict
-// the relative effect of a preset change.
+// used as a point estimate when comparing presets by time-on-air. The ratio of
+// two presets' time-on-air varies by up to ~35% across frame sizes (from
+// MinOnAirFrameBytes to MaxOnAirFrameBytes on air, because LoRa preamble
+// overhead and coding-rate steps differ across spreading factors), so callers
+// that surface a point prediction should pair it with PresetTimeOnAirRatioRange
+// or state the frame-size assumption.
 const RepresentativeFramePayloadBytes = 40
+
+// MinOnAirFrameBytes and MaxOnAirFrameBytes bound the on-air LoRa frame size
+// (MeshFrameHeaderBytes plus application payload) used when computing the
+// time-on-air ratio range between two modem presets.
+const (
+	MinOnAirFrameBytes = 20
+	MaxOnAirFrameBytes = 253
+)
 
 // MeshFrameHeaderBytes is the on-air Meshtastic packet header (see
 // internal/meshframe.HeaderSize). Fleet estimates add this to the declared
 // application payload so the floor is not below the originated frame's PHY size.
 const MeshFrameHeaderBytes = 16
 
+// PresetTimeOnAirRatioRange returns the minimum and maximum time-on-air ratio
+// (desired / current) across on-air frame sizes from MinOnAirFrameBytes to
+// MaxOnAirFrameBytes. ok is false if either preset is unknown.
+func PresetTimeOnAirRatioRange(currentPreset, desiredPreset string) (minRatio, maxRatio float64, ok bool) {
+	if _, ok1 := meshtasticPresets[currentPreset]; !ok1 {
+		return 0, 0, false
+	}
+	if _, ok2 := meshtasticPresets[desiredPreset]; !ok2 {
+		return 0, 0, false
+	}
+	minRatio = math.Inf(1)
+	maxRatio = 0
+	for n := MinOnAirFrameBytes; n <= MaxOnAirFrameBytes; n++ {
+		cur, _ := PresetTimeOnAir(currentPreset, n)
+		des, _ := PresetTimeOnAir(desiredPreset, n)
+		if cur <= 0 {
+			return 0, 0, false
+		}
+		r := float64(des) / float64(cur)
+		if r < minRatio {
+			minRatio = r
+		}
+		if r > maxRatio {
+			maxRatio = r
+		}
+	}
+	return minRatio, maxRatio, true
+}
+
 // PredictedChannelUtilizationPercent estimates what a node's channel utilization
 // would become if its modem preset changed from current to desired, given the
 // utilization the radio measures today at the current preset. Channel time is
-// spent in proportion to per-frame time-on-air for the same offered traffic, so
-// the estimate scales the measured value by the ratio of the two presets'
-// time-on-air. It is a prediction, not a measurement: it assumes the offered
-// traffic is unchanged and cannot see a neighbor's mesh, which is exactly why the
-// measured AirtimeHealthy condition remains the ground-truth check. ok is false
-// if either preset is unknown or the current time-on-air is zero.
+// scaled by the two presets' time-on-air ratio at RepresentativeFramePayloadBytes;
+// call PresetTimeOnAirRatioRange for the sensitivity across 20..253 on-air bytes.
+// It is a prediction, not a measurement: it assumes the offered traffic is
+// unchanged and cannot see a neighbor's mesh, which is exactly why the measured
+// AirtimeHealthy condition remains the ground-truth check. ok is false if either
+// preset is unknown or the current time-on-air is zero.
 func PredictedChannelUtilizationPercent(currentPreset, desiredPreset string, measuredUtilizationPercent float64) (predicted float64, ok bool) {
 	cur, ok1 := PresetTimeOnAir(currentPreset, RepresentativeFramePayloadBytes)
 	des, ok2 := PresetTimeOnAir(desiredPreset, RepresentativeFramePayloadBytes)
@@ -180,16 +220,26 @@ func WithinChannelBudget(utilizationPercent float64) bool {
 // the intent layer has; the per-node reconcile sees one radio, never the whole
 // channel.
 //
-// It is deliberately a conservative FLOOR. It counts each originated frame once
-// and ignores mesh rebroadcast amplification: Meshtastic floods, so a frame is
-// retransmitted by relaying nodes up to the hop limit, and real channel
-// utilization is therefore HIGHER than this number, often several times higher
-// in a dense mesh. The honest consequence is asymmetric and useful: a fleet that
-// exceeds the budget by this floor exceeds it for certain, so an over-budget
-// verdict is authoritative; a within-budget result is necessary but not
-// sufficient, which is why the measured AirtimeHealthy condition stays the
-// ground truth. ok is false for an unknown preset.
+// It is a conservative floor at the declared rate if all nodes share one
+// channel. It counts each originated frame once and ignores mesh rebroadcast
+// amplification: Meshtastic floods, so a frame is retransmitted by relaying
+// nodes up to the hop limit, and real channel utilization on a shared channel
+// at the declared rate is higher than this number. A within-budget result is
+// necessary but not sufficient, which is why the measured AirtimeHealthy
+// condition stays the ground truth. ok is false for an unknown preset.
 func FleetChannelUtilizationPercent(preset string, nodeCount, messagesPerMinutePerNode, payloadBytes int) (percent float64, ok bool) {
+	return fleetChannelUtilization(preset, nodeCount, messagesPerMinutePerNode, payloadBytes, time.Minute)
+}
+
+// FleetChannelUtilizationPercentPerHour is the hourly-rate counterpart to
+// FleetChannelUtilizationPercent, for fleets whose per-node traffic is below
+// one message per minute (for example Meshtastic's default telemetry and
+// position intervals). ok is false for an unknown preset.
+func FleetChannelUtilizationPercentPerHour(preset string, nodeCount, messagesPerHourPerNode, payloadBytes int) (percent float64, ok bool) {
+	return fleetChannelUtilization(preset, nodeCount, messagesPerHourPerNode, payloadBytes, time.Hour)
+}
+
+func fleetChannelUtilization(preset string, nodeCount, messagesPerPeriodPerNode, payloadBytes int, period time.Duration) (percent float64, ok bool) {
 	// payloadBytes is the application payload; the originated on-air frame is
 	// that plus the clear-text Meshtastic header.
 	phyBytes := payloadBytes
@@ -197,10 +247,85 @@ func FleetChannelUtilizationPercent(preset string, nodeCount, messagesPerMinuteP
 		phyBytes = payloadBytes + MeshFrameHeaderBytes
 	}
 	toa, ok := PresetTimeOnAir(preset, phyBytes)
-	if !ok || nodeCount <= 0 || messagesPerMinutePerNode <= 0 {
+	if !ok || nodeCount <= 0 || messagesPerPeriodPerNode <= 0 || period <= 0 {
 		return 0, ok
 	}
-	framesPerMinute := float64(nodeCount) * float64(messagesPerMinutePerNode)
-	airtimePerMinute := framesPerMinute * float64(toa)
-	return airtimePerMinute / float64(time.Minute) * 100, true
+	framesPerPeriod := float64(nodeCount) * float64(messagesPerPeriodPerNode)
+	airtimePerPeriod := framesPerPeriod * float64(toa)
+	return airtimePerPeriod / float64(period) * 100, true
+}
+
+// regionBand defines a Meshtastic regulatory band's frequency bounds and channel
+// spacing/padding parameters (in MHz), matching Meshtastic firmware develop
+// commit 738cf60 (src/mesh/RadioInterface.cpp).
+type regionBand struct {
+	freqStartMHz float64
+	freqEndMHz   float64
+	spacingMHz   float64
+	paddingMHz   float64
+}
+
+var meshtasticRegionBands = map[string]regionBand{
+	"US":     {freqStartMHz: 902.0, freqEndMHz: 928.0, spacingMHz: 0, paddingMHz: 0},
+	"EU_868": {freqStartMHz: 869.4, freqEndMHz: 869.65, spacingMHz: 0, paddingMHz: 0},
+	"EU_433": {freqStartMHz: 433.0, freqEndMHz: 434.0, spacingMHz: 0, paddingMHz: 0},
+	"ANZ":    {freqStartMHz: 915.0, freqEndMHz: 928.0, spacingMHz: 0, paddingMHz: 0},
+}
+
+// presetDefaultChannelName maps each Meshtastic modem preset to the display
+// name hashed when the primary channel name is empty, matching Meshtastic
+// firmware develop commit 738cf60 (src/mesh/Channels.cpp,
+// src/DisplayFormatters.cpp).
+var presetDefaultChannelName = map[string]string{
+	"SHORT_TURBO":   "ShortTurbo",
+	"SHORT_FAST":    "ShortFast",
+	"SHORT_SLOW":    "ShortSlow",
+	"MEDIUM_FAST":   "MediumFast",
+	"MEDIUM_SLOW":   "MediumSlow",
+	"LONG_FAST":     "LongFast",
+	"LONG_MODERATE": "LongMod",
+	"LONG_SLOW":     "LongSlow",
+}
+
+// djb2Hash matches Meshtastic RadioInterface::hash (develop 738cf60).
+func djb2Hash(s string) uint32 {
+	var h uint32 = 5381
+	for i := 0; i < len(s); i++ {
+		h = ((h << 5) + h) + uint32(s[i])
+	}
+	return h
+}
+
+// ExpectedSlotHz computes the center frequency (Hz), zero-based slot index,
+// and total slot count for a Meshtastic region, modem preset, and primary
+// channel name, matching Meshtastic firmware develop commit 738cf60
+// (src/mesh/RadioInterface.cpp). When primaryChannelName is empty, the preset's
+// default display name is hashed. ok is false for an unknown region or preset,
+// or if the preset bandwidth does not fit a slot in the region.
+func ExpectedSlotHz(region, preset, primaryChannelName string) (freqHz float64, slot int, numSlots int, ok bool) {
+	rb, ok := meshtasticRegionBands[region]
+	if !ok {
+		return 0, 0, 0, false
+	}
+	params, ok := meshtasticPresets[preset]
+	if !ok {
+		return 0, 0, 0, false
+	}
+	bwMHz := float64(params.BandwidthHz) / 1e6
+	widthMHz := rb.spacingMHz + 2*rb.paddingMHz + bwMHz
+	if widthMHz <= 0 {
+		return 0, 0, 0, false
+	}
+	// Firmware: numChannels = round((freqEnd - freqStart + spacing) / (spacing + 2*padding + bw))
+	numSlots = int(math.Round((rb.freqEndMHz - rb.freqStartMHz + rb.spacingMHz) / widthMHz))
+	if numSlots <= 0 {
+		return 0, 0, 0, false
+	}
+	name := primaryChannelName
+	if name == "" {
+		name = presetDefaultChannelName[preset]
+	}
+	slot = int(djb2Hash(name) % uint32(numSlots))
+	freqMHz := rb.freqStartMHz + bwMHz/2 + rb.paddingMHz + float64(slot)*widthMHz
+	return freqMHz * 1e6, slot, numSlots, true
 }
