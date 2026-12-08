@@ -115,8 +115,14 @@ exporter, and it does not include the strip.
   format). If a real capture fails to parse, that is a finding: capture a small
   sample and open the CSV to compare against the format the parser expects.
 - The noise floor the tool reports matches the quiet baseline you see in a
-  waterfall. If idle bands read as occupied, or a busy band reads as idle, tune
-  `-margin-db` (how far above the floor counts as a signal) and
+  waterfall. By default, `nephmeshctl spectrum` and `spectrum.Classify` assume
+  unaveraged single-FFT rows (`K = 1`) and derive the detection threshold from
+  the Gamma(`K`, 1) noise distribution at per-sample false-alarm rate
+  `P_FA = 0.01` (~12.04 dB above the 25th-percentile floor; `averagingCount`
+  records `K` in JSON output). `meanDb` is computed from the mean linear power,
+  and `Classify` gates each bin with a Bonferroni binomial presence bar
+  (`alpha = 0.05` across in-band bins). If your environment needs a different
+  override, tune `-margin-db` (how far above the floor counts as a signal) and
   `-noise-percentile` (what counts as the floor), and record what worked.
 - Point it at your own mesh: with a Meshtastic node transmitting on your US
   channel, the peak power and peak frequency should track its activity. This is

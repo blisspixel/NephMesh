@@ -403,3 +403,122 @@ func TestParseEventsPrefixOnly(t *testing.T) {
 	require.Len(t, evs, 1)
 	assert.Equal(t, 0, evs[0].Seq)
 }
+
+func TestClopperPearsonReferenceTable(t *testing.T) {
+	// Exact two-sided 95% Clopper-Pearson lower bounds for zero-loss runs.
+	cases := []struct {
+		delivered int
+		sent      int
+		wantLower float64
+		wantUpper float64
+	}{
+		{8, 8, 0.631, 1.0},
+		{16, 16, 0.794, 1.0},
+		{30, 30, 0.884, 1.0},
+		{59, 59, 0.939, 1.0},
+		{7, 8, 0.473, 0.997},
+		{0, 8, 0.0, 0.369},
+	}
+	for _, tc := range cases {
+		lo, hi := ClopperPearson(tc.delivered, tc.sent, DefaultAlpha)
+		assert.InDelta(t, tc.wantLower, lo, 0.002, "%d/%d lower", tc.delivered, tc.sent)
+		assert.InDelta(t, tc.wantUpper, hi, 0.002, "%d/%d upper", tc.delivered, tc.sent)
+	}
+	lo, hi := ClopperPearson(0, 0, DefaultAlpha)
+	assert.Equal(t, 0.0, lo)
+	assert.Equal(t, 0.0, hi)
+}
+
+func TestReduceEightOfEightThenSevenOfEightIsInsufficient(t *testing.T) {
+	recv := []string{"sim2"}
+	var evs []Event
+	// Before: 8/8 delivered.
+	for i := 0; i < 8; i++ {
+		evs = append(evs, Event{Ev: "sent", Seq: i, Node: "sim1", T: float64(i)})
+		evs = append(evs, Event{Ev: "recv", Seq: i, Node: "sim2", T: float64(i) + 0.1})
+	}
+	// After: 7/8 delivered (seq 15 dropped).
+	for i := 8; i < 16; i++ {
+		evs = append(evs, Event{Ev: "sent", Seq: i, Node: "sim1", T: float64(i)})
+		if i != 15 {
+			evs = append(evs, Event{Ev: "recv", Seq: i, Node: "sim2", T: float64(i) + 0.1})
+		}
+	}
+	r := Reduce(evs, 8, 0.1, recv)
+	assert.False(t, r.HeldUp, "existing heldUp field preserves point-estimate compatibility")
+	assert.Equal(t, EvidenceInsufficient, r.Evidence)
+	require.NotNil(t, r.Before.MessageDelivery)
+	require.NotNil(t, r.After.MessageDelivery)
+	require.NotNil(t, r.MessageDifference)
+	assert.InDelta(t, 0.631, r.Before.MessageDelivery.Lower, 0.002)
+	assert.InDelta(t, 0.473, r.After.MessageDelivery.Lower, 0.002)
+	assert.Less(t, r.MessageDifference.Lower, -0.1)
+	assert.Greater(t, r.MessageDifference.Upper, -0.1)
+	txt := r.Text()
+	assert.Contains(t, txt, "inconclusive")
+	assert.Contains(t, txt, "95% CI")
+	assert.NotContains(t, txt, "delivery fell after the perturbation")
+}
+
+func TestReduceThreeReceiversSenderLossCountsOneMessageLoss(t *testing.T) {
+	recv := []string{"sim2", "sim3", "sim4"}
+	var evs []Event
+	// Before: 8/8 messages delivered to all 3 receivers.
+	for i := 0; i < 8; i++ {
+		evs = append(evs, Event{Ev: "sent", Seq: i, Node: "sim1", T: float64(i)})
+		for _, r := range recv {
+			evs = append(evs, Event{Ev: "recv", Seq: i, Node: r, T: float64(i) + 0.1})
+		}
+	}
+	// After: 8 messages sent, seq 15 lost at the sender (all 3 receivers miss it).
+	for i := 8; i < 16; i++ {
+		evs = append(evs, Event{Ev: "sent", Seq: i, Node: "sim1", T: float64(i)})
+		if i != 15 {
+			for _, r := range recv {
+				evs = append(evs, Event{Ev: "recv", Seq: i, Node: r, T: float64(i) + 0.1})
+			}
+		}
+	}
+	r := Reduce(evs, 8, 0.1, recv)
+	// Existing receiver-pooled fields remain unchanged.
+	assert.Equal(t, 24, r.After.Expected)
+	assert.Equal(t, 21, r.After.Delivered)
+	assert.InDelta(t, 0.875, r.After.DeliveryRatio, 1e-9)
+	// Message-level counts the sender loss once (7/8), not three times (21/24).
+	require.NotNil(t, r.After.MessageDelivery)
+	assert.Equal(t, 8, r.After.MessageDelivery.Sent)
+	assert.Equal(t, 7, r.After.MessageDelivery.Delivered)
+	assert.InDelta(t, 0.875, r.After.MessageDelivery.Ratio, 1e-9)
+	assert.InDelta(t, 0.473, r.After.MessageDelivery.Lower, 0.002)
+	assert.Equal(t, EvidenceInsufficient, r.Evidence)
+}
+
+func TestReduceSufficientEvidenceBothDirections(t *testing.T) {
+	recv := []string{"sim2"}
+	// Large zero-loss run (100 before, 100 after) confirms held up within 0.1.
+	held := Reduce(events(200, recv, 100), 100, 0.1, recv)
+	assert.True(t, held.HeldUp)
+	assert.Equal(t, EvidenceSufficient, held.Evidence)
+	assert.Contains(t, held.Text(), "management plane gone")
+
+	// Clear outage (20/20 before, 0/20 after) confirms regression beyond 0.1.
+	var dropEvs []Event
+	for i := 0; i < 40; i++ {
+		dropEvs = append(dropEvs, Event{Ev: "sent", Seq: i, Node: "sim1", T: float64(i)})
+		if i < 20 {
+			dropEvs = append(dropEvs, Event{Ev: "recv", Seq: i, Node: "sim2", T: float64(i) + 0.1})
+		}
+	}
+	fell := Reduce(dropEvs, 20, 0.1, recv)
+	assert.False(t, fell.HeldUp)
+	assert.Equal(t, EvidenceSufficient, fell.Evidence)
+	assert.Contains(t, fell.Text(), "delivery fell after the perturbation")
+}
+
+func TestRequiredMessagesPerPhase(t *testing.T) {
+	// 98% baseline delivery, 0.05 margin, one-sided 5% alpha, 80% power -> 97 per phase.
+	assert.Equal(t, 97, RequiredMessagesPerPhase(0.98, 0.05, 0.05, 0.80))
+	assert.Contains(t, FormatSampleSize(0.98, 0.05, 0.05, 0.80), "97 messages per phase")
+	assert.Equal(t, 0, RequiredMessagesPerPhase(1.0, 0.05, 0.05, 0.80))
+	assert.Contains(t, FormatSampleSize(0, 0.05, 0.05, 0.80), "invalid")
+}

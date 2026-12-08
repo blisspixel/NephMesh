@@ -112,6 +112,11 @@ type Window struct {
 	LatencyMsP50  float64            `json:"latencyMsP50"`
 	LatencyMsMax  float64            `json:"latencyMsMax"`
 	ByReceiver    []ReceiverDelivery `json:"byReceiver,omitempty"`
+	// MessageDelivery is the message-level delivery outcome (a message counts as
+	// delivered when every in-scope receiver received it) with its exact
+	// two-sided 95% Clopper-Pearson interval. A sender-side loss counts once per
+	// message rather than once per receiver.
+	MessageDelivery *BinomialInterval `json:"messageDelivery,omitempty"`
 }
 
 // Report compares delivery before and after a perturbation.
@@ -131,6 +136,13 @@ type Report struct {
 	// their delivery ratio did not fall by more than Tolerance: the mesh kept
 	// delivering across the event.
 	HeldUp bool `json:"heldUp"`
+	// MessageDifference is the 95% confidence interval for the after-minus-before
+	// message-level delivery difference.
+	MessageDifference *DifferenceInterval `json:"messageDifference,omitempty"`
+	// Evidence is "sufficient" when MessageDifference sits entirely inside or
+	// entirely outside Tolerance, and "insufficient" when the sample is too small
+	// to distinguish a real drop from chance.
+	Evidence string `json:"evidence,omitempty"`
 }
 
 // Reduce splits the events at perturbationT and computes the before and after
@@ -147,19 +159,26 @@ func Reduce(events []Event, perturbationT, tolerance float64, receivers []string
 
 	var beforeLat, afterLat []float64
 	var before, after Window
+	beforeMsgDelivered, afterMsgDelivered := 0, 0
 	for seq, ts := range sentT {
-		w, lat, counts := &before, &beforeLat, beforeCount
+		w, lat, counts, msgDel := &before, &beforeLat, beforeCount, &beforeMsgDelivered
 		if ts >= perturbationT {
-			w, lat, counts = &after, &afterLat, afterCount
+			w, lat, counts, msgDel = &after, &afterLat, afterCount, &afterMsgDelivered
 		}
 		w.Sent++
 		w.Expected += len(resolved)
-		creditReceivers(w, lat, counts, resolved, recvBySeq[seq], ts)
+		if creditReceivers(w, lat, counts, resolved, recvBySeq[seq], ts) {
+			*msgDel++
+		}
 	}
 	finalize(&before, beforeLat)
 	finalize(&after, afterLat)
 	before.ByReceiver = deliveries(before.Sent, resolved, beforeCount)
 	after.ByReceiver = deliveries(after.Sent, resolved, afterCount)
+	before.MessageDelivery = BinomialCI(beforeMsgDelivered, before.Sent, DefaultAlpha)
+	after.MessageDelivery = BinomialCI(afterMsgDelivered, after.Sent, DefaultAlpha)
+	msgDiff := DifferenceCI(before.MessageDelivery, after.MessageDelivery)
+	evidence := EvidenceForDrop(msgDiff, tolerance)
 
 	drop := before.DeliveryRatio - after.DeliveryRatio
 	return Report{
@@ -173,7 +192,9 @@ func Reduce(events []Event, perturbationT, tolerance float64, receivers []string
 		// delivered has nothing to preserve) and delivery no worse than that
 		// baseline beyond the tolerance. This mirrors the baseline-healthy check
 		// ReducePhases applies to its first phase, so the two reducers agree.
-		HeldUp: before.DeliveryRatio >= minHealthyDelivery && after.Sent > 0 && drop <= tolerance,
+		HeldUp:            before.DeliveryRatio >= minHealthyDelivery && after.Sent > 0 && drop <= tolerance,
+		MessageDifference: msgDiff,
+		Evidence:          evidence,
 	}
 }
 
@@ -246,6 +267,11 @@ type Phase struct {
 	// baseline itself). Degraded is DropVsBaseline greater than Tolerance.
 	DropVsBaseline float64 `json:"dropVsBaseline"`
 	Degraded       bool    `json:"degraded"`
+	// MessageDifference is the 95% confidence interval for this phase's
+	// message-level delivery minus the baseline phase's message-level delivery.
+	MessageDifference *DifferenceInterval `json:"messageDifference,omitempty"`
+	// Evidence is "sufficient" or "insufficient" for this phase against baseline.
+	Evidence string `json:"evidence,omitempty"`
 }
 
 // PhaseReport is the N-phase generalization of Report: a labeled delivery
@@ -291,6 +317,7 @@ func ReducePhases(events []Event, boundaries []float64, labels []string,
 	windows := make([]Window, n)
 	lats := make([][]float64, n)
 	counts := make([]map[string]int, n)
+	msgDelivered := make([]int, n)
 	for i := range counts {
 		counts[i] = zeroCounts(resolved)
 	}
@@ -300,7 +327,9 @@ func ReducePhases(events []Event, boundaries []float64, labels []string,
 		i := sort.Search(len(boundaries), func(k int) bool { return boundaries[k] > ts })
 		windows[i].Sent++
 		windows[i].Expected += len(resolved)
-		creditReceivers(&windows[i], &lats[i], counts[i], resolved, recvBySeq[seq], ts)
+		if creditReceivers(&windows[i], &lats[i], counts[i], resolved, recvBySeq[seq], ts) {
+			msgDelivered[i]++
+		}
 	}
 
 	rep.Valid = true
@@ -308,6 +337,7 @@ func ReducePhases(events []Event, boundaries []float64, labels []string,
 	for i := range windows {
 		finalize(&windows[i], lats[i])
 		windows[i].ByReceiver = deliveries(windows[i].Sent, resolved, counts[i])
+		windows[i].MessageDelivery = BinomialCI(msgDelivered[i], windows[i].Sent, DefaultAlpha)
 		var start, end *float64
 		if i > 0 {
 			start = &boundaries[i-1]
@@ -319,6 +349,8 @@ func ReducePhases(events []Event, boundaries []float64, labels []string,
 		if i > 0 {
 			p.DropVsBaseline = windows[0].DeliveryRatio - windows[i].DeliveryRatio
 			p.Degraded = p.DropVsBaseline > tolerance
+			p.MessageDifference = DifferenceCI(windows[0].MessageDelivery, windows[i].MessageDelivery)
+			p.Evidence = EvidenceForDrop(p.MessageDifference, tolerance)
 		}
 		rep.Phases[i] = p
 		if windows[i].Sent == 0 {
@@ -408,6 +440,10 @@ func (r Report) Text() string {
 	line := func(name string, w Window) {
 		fmt.Fprintf(&b, "  %-6s delivery %5.1f%% (%d/%d), latency p50 %.0f ms, max %.0f ms\n",
 			name, w.DeliveryRatio*100, w.Delivered, w.Expected, w.LatencyMsP50, w.LatencyMsMax)
+		if md := w.MessageDelivery; md != nil {
+			fmt.Fprintf(&b, "    messages %d/%d (%.1f%%, 95%% CI %.1f%%-%.1f%%)\n",
+				md.Delivered, md.Sent, md.Ratio*100, md.Lower*100, md.Upper*100)
+		}
 		if counts := formatDeliveries(w.ByReceiver); counts != "" {
 			fmt.Fprintf(&b, "    %s\n", counts)
 		}
@@ -421,10 +457,14 @@ func (r Report) Text() string {
 	}
 	var verdict string
 	switch {
+	case r.HeldUp && r.Evidence == EvidenceInsufficient:
+		verdict = "mesh kept delivering across the perturbation (inconclusive: sample size is insufficient at 95% CI)"
 	case r.HeldUp:
 		verdict = "mesh kept delivering across the perturbation (management plane gone, traffic unaffected)"
 	case r.Before.DeliveryRatio < minHealthyDelivery:
 		verdict = "baseline delivery was not healthy; nothing to judge"
+	case r.Evidence == EvidenceInsufficient:
+		verdict = "inconclusive: observed drop exceeds tolerance, but sample size is insufficient at 95% CI"
 	default:
 		verdict = "delivery fell after the perturbation"
 	}
@@ -465,18 +505,25 @@ func zeroCounts(receivers []string) map[string]int {
 	return out
 }
 
-// creditReceivers counts each in-scope receipt once. recvTimes is the earliest
-// receipt per node for this message; nodes absent from it did not deliver.
-func creditReceivers(w *Window, lat *[]float64, counts map[string]int, resolved []string, recvTimes map[string]float64, sentT float64) {
+// creditReceivers counts each in-scope receipt once and reports whether every
+// in-scope receiver received this message. recvTimes is the earliest receipt
+// per node for this message; nodes absent from it did not deliver.
+func creditReceivers(w *Window, lat *[]float64, counts map[string]int, resolved []string, recvTimes map[string]float64, sentT float64) bool {
+	if len(resolved) == 0 {
+		return false
+	}
+	allReceived := true
 	for _, name := range resolved {
 		tr, ok := recvTimes[name]
 		if !ok {
+			allReceived = false
 			continue
 		}
 		w.Delivered++
 		*lat = append(*lat, (tr-sentT)*1000)
 		counts[name]++
 	}
+	return allReceived
 }
 
 func deliveries(sent int, resolved []string, counts map[string]int) []ReceiverDelivery {

@@ -17,6 +17,8 @@ limitations under the License.
 package spectrum
 
 import (
+	"math"
+	"math/rand/v2"
 	"strings"
 	"testing"
 
@@ -202,4 +204,94 @@ func TestParseSweepSeriesPreservesTimeStructure(t *testing.T) {
 
 func TestClassifyEmpty(t *testing.T) {
 	assert.Empty(t, Classify(nil, band915, DefaultClassifyOptions()))
+}
+
+func exponentialNoiseSeries(seed uint64, passes, binCount, k int, meanPowerDB float64) []BinSeries {
+	rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
+	meanLinear := math.Pow(10, meanPowerDB/10)
+	series := make([]BinSeries, binCount)
+	for b := 0; b < binCount; b++ {
+		powers := make([]float64, passes)
+		for p := 0; p < passes; p++ {
+			sum := 0.0
+			for j := 0; j < k; j++ {
+				sum += rng.ExpFloat64()
+			}
+			powers[p] = 10 * math.Log10(meanLinear*sum/float64(k))
+		}
+		series[b] = BinSeries{FreqHz: 902.5e6 + float64(b)*1e6, Powers: powers}
+	}
+	return series
+}
+
+func TestClassifyExponentialNoiseSuppressesFalseEmissions(t *testing.T) {
+	// Across 100 seeded K=1 exponential-noise sweeps (200 passes x 26 bins),
+	// at least 95% must report zero emissions.
+	const seeds = 100
+	clean := 0
+	for s := uint64(1); s <= seeds; s++ {
+		series := exponentialNoiseSeries(s, 200, 26, 1, -75.0)
+		if len(Classify(series, band915, DefaultClassifyOptions())) == 0 {
+			clean++
+		}
+	}
+	assert.GreaterOrEqual(t, clean, 95, "at least 95%% of K=1 noise seeds must yield no false emissions (got %d/%d)", clean, seeds)
+}
+
+func TestClassifyPacketSignalOnExponentialNoiseNotMergedIntoWideband(t *testing.T) {
+	// K=1 exponential noise (-75 dB mean) plus a 30%-duty, +15 dB narrow signal
+	// at 906.5 MHz (bin index 4) must be detected as ClassPacket at 906.5 MHz,
+	// not merged into a wideband run.
+	series := exponentialNoiseSeries(7, 200, 26, 1, -75.0)
+	sigLinear := math.Pow(10, -60.0/10) // +15 dB above -75 dB mean noise
+	for p := 0; p < 60; p++ {           // 30% duty (60/200)
+		noiseLin := math.Pow(10, series[4].Powers[p]/10)
+		series[4].Powers[p] = 10 * math.Log10(noiseLin+sigLinear)
+	}
+	em := Classify(series, band915, DefaultClassifyOptions())
+	require.Len(t, em, 1)
+	assert.Equal(t, ClassPacket, em[0].Class)
+	assert.InDelta(t, 906.5e6, em[0].PeakFreqHz, 1)
+
+	// Averaging K=4 passes in linear power with derived Gamma(4, 1) margin also
+	// isolates the narrow signal at 906.5 MHz.
+	optsK4 := ClassifyOptions{
+		Options:              Options{NoiseFloorPercentile: 25, AveragingCount: 4, FalseAlarmRate: 0.01},
+		PresenceAlpha:        DefaultPresenceAlpha,
+		SustainedDutyPercent: 60,
+		WidebandHz:           1_500_000,
+	}
+	emK4 := Classify(series, band915, optsK4)
+	require.Len(t, emK4, 1)
+	assert.Equal(t, ClassPacket, emK4[0].Class)
+	assert.InDelta(t, 906.5e6, emK4[0].PeakFreqHz, 1)
+}
+
+func TestClassifyWidebandConfidenceScalesWithDuty(t *testing.T) {
+	// A weak 12%-duty wideband run must carry much lower confidence than a
+	// sustained 90%-duty wideband run of the same width.
+	lowDuty := []BinSeries{
+		bin(904e6, 100, 0, 0),
+		bin(910e6, 100, 12, -25),
+		bin(911e6, 100, 12, -25),
+		bin(912e6, 100, 12, -25),
+		bin(913e6, 100, 12, -25),
+		bin(920e6, 100, 0, 0),
+	}
+	highDuty := []BinSeries{
+		bin(904e6, 100, 0, 0),
+		bin(910e6, 100, 90, -25),
+		bin(911e6, 100, 90, -25),
+		bin(912e6, 100, 90, -25),
+		bin(913e6, 100, 90, -25),
+		bin(920e6, 100, 0, 0),
+	}
+	emLow := Classify(lowDuty, band915, DefaultClassifyOptions())
+	emHigh := Classify(highDuty, band915, DefaultClassifyOptions())
+	require.Len(t, emLow, 1)
+	require.Len(t, emHigh, 1)
+	assert.Equal(t, ClassWideband, emLow[0].Class)
+	assert.Equal(t, ClassWideband, emHigh[0].Class)
+	assert.Less(t, emLow[0].Confidence, 0.3, "low-duty wideband must not report high confidence")
+	assert.Greater(t, emHigh[0].Confidence, emLow[0].Confidence)
 }

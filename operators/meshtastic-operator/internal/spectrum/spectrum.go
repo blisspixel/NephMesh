@@ -69,24 +69,35 @@ func DefaultBands() []Band {
 	}
 }
 
-// Options tunes the energy-detection reduction. The defaults are deliberately
-// simple and explained where they are used.
+// Options tunes the energy-detection reduction. When ThresholdMarginDB is 0,
+// Analyze derives the margin from AveragingCount (K) and FalseAlarmRate (P_FA)
+// against the Gamma(K, 1) noise distribution.
 type Options struct {
 	// ThresholdMarginDB is how far above the estimated noise floor a bin must be
-	// to count as occupied. A margin absorbs noise-floor jitter so idle noise does
-	// not read as traffic.
+	// to count as occupied. When > 0 it overrides the derived Gamma(K, 1) margin.
 	ThresholdMarginDB float64
 	// NoiseFloorPercentile is the per-band percentile taken as the noise floor
 	// (0..100). A low percentile (say 25) tracks the quiet baseline even when part
 	// of the band is busy, which a mean or median would be dragged up by.
 	NoiseFloorPercentile float64
+	// AveragingCount (K) is the number of consecutive sweep passes averaged in
+	// the linear domain per frequency bin before thresholding. K <= 1 analyzes
+	// single-FFT rows without averaging (matching raw hackrf_sweep output).
+	AveragingCount int
+	// FalseAlarmRate (P_FA) is the target per-sample false-alarm probability on
+	// Gamma(K, 1) receiver noise when ThresholdMarginDB is derived (default 0.01).
+	FalseAlarmRate float64
 }
 
-// DefaultOptions is a reasonable starting point: occupied means 6 dB above the
-// 25th-percentile noise floor. These are heuristics to be validated against real
-// captures, not calibrated thresholds.
+// DefaultOptions targets P_FA = 1% on unaveraged (K = 1) single-FFT exponential
+// noise relative to the 25th-percentile floor (~12.04 dB margin).
 func DefaultOptions() Options {
-	return Options{ThresholdMarginDB: 6, NoiseFloorPercentile: 25}
+	return Options{
+		ThresholdMarginDB:    MarginDB(DefaultAveragingCount, DefaultFalseAlarmRate),
+		NoiseFloorPercentile: 25,
+		AveragingCount:       DefaultAveragingCount,
+		FalseAlarmRate:       DefaultFalseAlarmRate,
+	}
 }
 
 // BandStats is the per-band reduction.
@@ -101,6 +112,9 @@ type BandStats struct {
 	MaxDB            float64 `json:"maxDb"`
 	// PeakFreqHz is the frequency of the strongest bin in the band, 0 if empty.
 	PeakFreqHz float64 `json:"peakFreqHz"`
+	// AveragingCount records the linear-power pass averaging count K applied to
+	// the sweep (1 when unaveraged).
+	AveragingCount int `json:"averagingCount,omitempty"`
 }
 
 // ParseSweep reads rtl_power / hackrf_sweep CSV and returns the bins it contains.
@@ -173,13 +187,19 @@ func ParseSweep(r io.Reader) ([]Bin, error) {
 // the peak power (MaxDB), not occupancy; the two together disambiguate a busy band
 // from an idle one.
 func Analyze(bins []Bin, bands []Band, opts Options) []BandStats {
+	k := opts.AveragingCount
+	if k < 1 {
+		k = DefaultAveragingCount
+	}
+	effectiveBins := averageBins(bins, k)
+	margin := resolveMarginDB(opts)
+
 	out := make([]BandStats, 0, len(bands))
 	for _, band := range bands {
 		var powers []float64
 		var maxDB float64
 		var peakFreq float64
-		var sum float64
-		for _, b := range bins {
+		for _, b := range effectiveBins {
 			if b.FreqHz < band.LowHz || b.FreqHz >= band.HighHz {
 				continue
 			}
@@ -188,15 +208,14 @@ func Analyze(bins []Bin, bands []Band, opts Options) []BandStats {
 				peakFreq = b.FreqHz
 			}
 			powers = append(powers, b.PowerDB)
-			sum += b.PowerDB
 		}
-		stats := BandStats{Band: band, BinCount: len(powers)}
+		stats := BandStats{Band: band, BinCount: len(powers), AveragingCount: k}
 		if len(powers) == 0 {
 			out = append(out, stats)
 			continue
 		}
 		noise := percentile(powers, opts.NoiseFloorPercentile)
-		threshold := noise + opts.ThresholdMarginDB
+		threshold := noise + margin
 		occupied := 0
 		for _, p := range powers {
 			if p > threshold {
@@ -207,7 +226,7 @@ func Analyze(bins []Bin, bands []Band, opts Options) []BandStats {
 		stats.ThresholdDB = threshold
 		stats.OccupiedBins = occupied
 		stats.OccupancyPercent = float64(occupied) / float64(len(powers)) * 100
-		stats.MeanDB = sum / float64(len(powers))
+		stats.MeanDB = LinearMeanDB(powers)
 		stats.MaxDB = maxDB
 		stats.PeakFreqHz = peakFreq
 		out = append(out, stats)

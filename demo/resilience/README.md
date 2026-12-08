@@ -145,6 +145,19 @@ delivery stayed near the baseline. It is not a claim that every receiver, or
 every mission objective, succeeded. The numbers above are the 2026-08-10 run.
 They are not a new hardware measurement.
 
+Each window in JSON output also carries an additive `messageDelivery` object
+(exact two-sided 95% Clopper-Pearson binomial interval at the message level,
+where a message counts as delivered when every in-scope receiver receives it so
+a sender-side loss counts once per message rather than once per receiver),
+`messageDifference` (95% confidence interval for the after-minus-before
+message-delivery difference), and `evidence` (`sufficient` when the difference
+interval sits entirely inside or outside `tolerance`, `insufficient` otherwise).
+Text output reports `inconclusive` when the sample is too small to distinguish
+a drop from chance. `resilience.RequiredMessagesPerPhase` (and
+`FormatSampleSize`) computes the per-phase message count needed for a target
+delivery rate, drop margin, one-sided alpha, and power (for example 97 messages
+per phase at 98% delivery, 0.05 margin, 5% alpha, 80% power).
+
 ## Survival under congestion, demonstrated (the airtime commons, measured)
 
 `survival.sh` shows, with numbers, that the shared channel has a finite airtime
