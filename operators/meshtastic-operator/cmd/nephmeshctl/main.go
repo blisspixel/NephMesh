@@ -92,17 +92,18 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 func prepare(fs *flag.FlagSet, formatFlag *string, args []string, stdin io.Reader, stdout, stderr io.Writer, cmd string) (format, path string, code int, ok bool) {
-	if err := fs.Parse(args); err != nil {
+	positionals, err := parseFlagsAndPositionals(fs, args)
+	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return "", "", exitOK, false
 		}
 		return "", "", exitUsage, false
 	}
-	format, err := chooseFormat(*formatFlag, isTerminal(stdout))
+	format, err = chooseFormat(*formatFlag, isTerminal(stdout))
 	if err != nil {
 		return "", "", cliError(stdout, stderr, "", cmd, err.Error(), "Pass -o json or -o text.", err), false
 	}
-	path, err = resolveInputPath(fs, fs.Lookup("f").Value.String(), isTerminal(stdin))
+	path, err = resolveInputArgs(positionals, fs.Lookup("f").Value.String(), isTerminal(stdin))
 	if err != nil {
 		return "", "", cliError(stdout, stderr, format, cmd, err.Error(), inputNextStep(err), err), false
 	}
