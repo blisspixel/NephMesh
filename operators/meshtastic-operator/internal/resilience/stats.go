@@ -73,11 +73,12 @@ func ClopperPearson(delivered, sent int, alpha float64) (lower, upper float64) {
 	}
 	halfAlpha := alpha / 2
 
-	if delivered == 0 {
+	switch delivered {
+	case 0:
 		lower = 0
-	} else if delivered == sent {
+	case sent:
 		lower = math.Pow(halfAlpha, 1.0/float64(sent))
-	} else {
+	default:
 		// Solve P(Binomial(sent, p) >= delivered) = alpha/2 on [0, 1].
 		lo, hi := 0.0, 1.0
 		for i := 0; i < 64; i++ {
@@ -91,11 +92,12 @@ func ClopperPearson(delivered, sent int, alpha float64) (lower, upper float64) {
 		lower = 0.5 * (lo + hi)
 	}
 
-	if delivered == sent {
+	switch delivered {
+	case sent:
 		upper = 1
-	} else if delivered == 0 {
+	case 0:
 		upper = 1 - math.Pow(halfAlpha, 1.0/float64(sent))
-	} else {
+	default:
 		// Solve P(Binomial(sent, p) <= delivered) = alpha/2 on [0, 1].
 		lo, hi := 0.0, 1.0
 		for i := 0; i < 64; i++ {
