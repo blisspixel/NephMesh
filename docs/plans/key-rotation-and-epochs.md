@@ -40,18 +40,20 @@ Three project constraints make this hard, and shape the whole design:
 
 ## 2. What Meshtastic gives us, and what it does not
 
-Meshtastic encrypts each packet payload with AES256-CTR using a per-channel key, and
-leaves the header in the clear so relays can forward
+Meshtastic encrypts each packet payload with AES-CTR using a per-channel key (AES-128-CTR
+for 16-byte keys, including the expanded default 1-byte PSK `AQ==`, and AES-256-CTR for
+32-byte keys), and leaves the header in the clear so relays can forward
 ([Meshtastic encryption overview](https://meshtastic.org/docs/overview/encryption/)). A
-channel PSK is 0 bytes (no crypto), 16 bytes (AES128), or 32 bytes (AES256), with a
+channel PSK is 0 bytes (no crypto), 16 bytes (AES-128), or 32 bytes (AES-256), with a
 `random` option that generates a secure 256-bit key
 ([Meshtastic channels](https://meshtastic.org/docs/configuration/radio/channels/)). The
-primary channel ships with a well-known default key (`AQ==`) that the docs say users must
-change. The whole channel set (each channel with a name and PSK and settings) is serialised
-as a single protobuf `ChannelSet`, base64-encoded into one shareable channel URL, and
-`--seturl` replaces the entire set at once (`docs/research/meshtastic.md`). This is why the
-operator's channel path is different from every other field: the export encodes channels as
-one URL, not discrete per-channel entries.
+primary channel ships with a well-known default key (`AQ==`), which expands to a public
+16-byte AES-128 key that the docs say users must change. The whole channel set (each
+channel with a name and PSK and settings) is serialised as a single protobuf `ChannelSet`,
+base64-encoded into one shareable channel URL, and `--seturl` replaces the entire set at
+once (`docs/research/meshtastic.md`). This is why the operator's channel path is different
+from every other field: the export encodes channels as one URL, not discrete per-channel
+entries.
 
 Two properties Meshtastic explicitly does not provide, both load-bearing here:
 
@@ -238,6 +240,30 @@ Slot budget. A node holds at most eight channels. A practical resident set is th
 epoch, and the next epoch (three slots), so you cannot keep an unbounded history resident and the overlap
 window is bounded by slot count as well as by airtime and reboot cost.
 
+Per-sender packet budget (AES-CTR packet-id reuse trigger). Meshtastic channel encryption uses AES-CTR
+with nonce `packetId || extraNonce (0 for channel packets) || fromNode` (`src/mesh/CryptoEngine.cpp`),
+where `packetId` combines a 10-bit rolling counter (`ID_COUNTER_MASK`) in the low bits with 22 bits from
+`random()` in the high bits (`src/mesh/Router.cpp`). Reusing a `packetId` from the same sender under the
+same channel key repeats the AES-CTR keystream and leaks the XOR of the two plaintexts. Assuming uniform,
+independent 22-bit random prefixes, two packets from one sender collide only when both the 10-bit counter
+and the 22 random bits match, giving an expected collision count of `M^2 / 2^33` for `M` packets from one
+sender (and `sum_i M_i^2 / 2^33` across a fleet of senders).
+
+Give each epoch a per-sender packet budget `M* = sqrt(2^33 * epsilon)` and rotate before the busiest
+sender reaches it:
+
+| Target repeat probability (`epsilon`) | Per-sender packet budget (`M*`) | Days at 0.039 msg/min | Days at 1 msg/min |
+|---:|---:|---:|---:|
+| `1e-6` | 93 | 1.7 | 0.06 |
+| `1e-3` | 2,931 | 52 | 2.0 |
+| `0.50` | 77,163 | ~1,370 | 54 |
+
+Operators measure packets per sender from device telemetry counters (`num_packets_tx`) or MQTT uplink
+tallies per node id and trigger epoch rotation before any sender approaches `M*` (for example 2,931
+packets at `epsilon = 1e-3`). This bound assumes `random()` produces fresh high bits across reboots; if
+a board family reseeds identically after reboot, repeats happen much sooner (tracked as a bench check in
+section 7).
+
 ## 6. How this maps to the roadmap
 
 - Order of operations stage 3 (day-2 operations) names exactly this: "coordinated channel and PSK rotation
@@ -277,11 +303,14 @@ window is bounded by slot count as well as by airtime and reboot cost.
 - Straggler and quorum policy. How long should old-epoch retention run before a persistently absent node is
   declared re-provision-on-return rather than rescued, what counts as "converged enough" to retire an epoch
   across a partition-prone mesh, and who approves that (doctrine section 10)?
+- Post-reboot `packetId` randomness (bench check). Record the first 20 packet ids emitted after each of 12
+  reboots on each target board family (ESP32, nRF52, RP2040, Linux `meshtasticd`) and check for repeats to
+  verify that the `M^2 / 2^33` collision model holds across power cycles.
 
 ## 8. Sources
 
-- [Meshtastic encryption overview](https://meshtastic.org/docs/overview/encryption/) (AES256-CTR, default key,
-  no forward secrecy, no per-sender authentication).
+- [Meshtastic encryption overview](https://meshtastic.org/docs/overview/encryption/) (AES-CTR with 128-bit
+  or 256-bit keys, default 16-byte key, no forward secrecy, no per-sender authentication).
 - [Meshtastic channels](https://meshtastic.org/docs/configuration/radio/channels/) (PSK sizes 0 / 16 / 32 bytes,
   random 256-bit, primary versus secondary, channel name).
 - [Signal Double Ratchet specification](https://signal.org/docs/specifications/doubleratchet/) (pairwise two-party
