@@ -53,6 +53,9 @@ func TestInitializeNegotiatesSupportedVersion(t *testing.T) {
 	assert.Contains(t, caps, "tools")
 	info := res["serverInfo"].(map[string]any)
 	assert.Equal(t, "nephmesh-mcp", info["name"])
+	instructions, _ := res["instructions"].(string)
+	assert.Contains(t, instructions, "plan_intent")
+	assert.Contains(t, instructions, "sense_spectrum")
 }
 
 func TestInitializeFallsBackToLatestForUnknownVersion(t *testing.T) {

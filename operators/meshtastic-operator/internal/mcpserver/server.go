@@ -206,7 +206,7 @@ func (s *Server) initialize(params json.RawMessage) any {
 			"name":    s.name,
 			"version": s.version,
 		},
-		"instructions": "plan_intent dry-runs a NephMesh CommunicationIntent through the report-only compiler and returns feasibility, the selected modem preset, a fleet airtime verdict, and the proposed MeshtasticNode specs. It never actuates hardware or a cluster.",
+		"instructions": "plan_intent dry-runs a NephMesh CommunicationIntent through the report-only compiler and returns feasibility, the selected modem preset, a fleet airtime verdict, and the proposed MeshtasticNode specs. sense_spectrum reduces a receive-only rtl_power or hackrf_sweep CSV to per-band occupancy, noise floor, and peak power. Neither tool actuates hardware or a cluster.",
 	}
 }
 
@@ -244,7 +244,7 @@ func (s *Server) toolsList() any {
 						},
 						"marginDb": map[string]any{
 							"type":        "number",
-							"description": "Optional: dB above the noise floor a bin must be to count as occupied (default 6).",
+							"description": "Optional: dB above the noise floor a bin must be to count as occupied (default ~12.04 for K=1, P_FA=0.01).",
 						},
 						"noisePercentile": map[string]any{
 							"type":        "number",

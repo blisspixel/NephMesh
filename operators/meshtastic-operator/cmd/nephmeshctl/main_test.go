@@ -22,11 +22,14 @@ import (
 	"errors"
 	"flag"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/blisspixel/nephmesh/operators/meshtastic-operator/internal/buildinfo"
 )
 
 const intentYAML = `
@@ -439,4 +442,41 @@ func TestPlanRefusesBothFileForms(t *testing.T) {
 func TestIsUnreachable(t *testing.T) {
 	assert.True(t, isUnreachable(errors.New("dial tcp 127.0.0.1:1: connectex: connection refused")))
 	assert.False(t, isUnreachable(errors.New("model returned an empty response")))
+}
+
+func TestFlagsAfterPositionalFileWork(t *testing.T) {
+	dir := t.TempDir()
+	intentPath := filepath.Join(dir, "intent.yaml")
+	require.NoError(t, os.WriteFile(intentPath, []byte(intentYAML), 0o600))
+	var out, errBuf bytes.Buffer
+	code := run([]string{"plan", intentPath, "-o", "json"}, strings.NewReader(""), &out, &errBuf)
+	require.Equal(t, exitOK, code, "stderr: %s", errBuf.String())
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(out.Bytes(), &body))
+	assert.Equal(t, true, body["feasible"])
+
+	sweepPath := filepath.Join(dir, "sweep.csv")
+	require.NoError(t, os.WriteFile(sweepPath, []byte(sweepCSV), 0o600))
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"spectrum", sweepPath, "-o", "text"}, strings.NewReader(""), &out, &errBuf)
+	require.Equal(t, exitOK, code, "stderr: %s", errBuf.String())
+	assert.Contains(t, out.String(), "ism-915-us")
+
+	// Extra positional arguments name the unexpected tokens.
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"plan", intentPath, "extra.yaml"}, strings.NewReader(""), &out, &errBuf)
+	assert.Equal(t, exitUsage, code)
+	assert.Contains(t, errBuf.String(), "unexpected arguments: extra.yaml")
+}
+
+func TestAgentPluginVersionMatchesBuildInfo(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "agent-plugin", "plugin.json"))
+	require.NoError(t, err)
+	var manifest struct {
+		Version string `json:"version"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &manifest))
+	assert.Equal(t, buildinfo.Version, manifest.Version, "agent-plugin/plugin.json version must match buildinfo.Version")
 }

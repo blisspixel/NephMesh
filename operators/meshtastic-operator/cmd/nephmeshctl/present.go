@@ -169,8 +169,35 @@ func cliError(stdout, stderr io.Writer, format, cmd, problem, next string, raw e
 	return exitUsage
 }
 
+// parseFlagsAndPositionals parses flags interspersed with positional arguments
+// (for example `nephmeshctl plan intent.yaml -o json`), stopping flag parsing
+// after "--".
+func parseFlagsAndPositionals(fs *flag.FlagSet, args []string) ([]string, error) {
+	var positionals []string
+	cur := args
+	for len(cur) > 0 {
+		if err := fs.Parse(cur); err != nil {
+			return nil, err
+		}
+		rest := fs.Args()
+		if len(rest) == 0 {
+			break
+		}
+		if consumed := len(cur) - len(rest); consumed > 0 && cur[consumed-1] == "--" {
+			positionals = append(positionals, rest...)
+			break
+		}
+		positionals = append(positionals, rest[0])
+		cur = rest[1:]
+	}
+	return positionals, nil
+}
+
 func resolveInputPath(fs *flag.FlagSet, file string, stdinTerminal bool) (string, error) {
-	rest := fs.Args()
+	return resolveInputArgs(fs.Args(), file, stdinTerminal)
+}
+
+func resolveInputArgs(rest []string, file string, stdinTerminal bool) (string, error) {
 	switch len(rest) {
 	case 0:
 		if file == "-" && stdinTerminal {
@@ -183,7 +210,7 @@ func resolveInputPath(fs *flag.FlagSet, file string, stdinTerminal bool) (string
 		}
 		return rest[0], nil
 	default:
-		return "", errors.New("unexpected arguments")
+		return "", fmt.Errorf("unexpected arguments: %s", strings.Join(rest[1:], " "))
 	}
 }
 
