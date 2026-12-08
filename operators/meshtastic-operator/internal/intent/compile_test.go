@@ -143,7 +143,7 @@ func TestCompileAirtimeWithinBudget(t *testing.T) {
 
 func TestCompileAirtimeOverBudget(t *testing.T) {
 	// A dense fleet at a high rate on the slowest long-range preset is over the
-	// ceiling by the floor alone, so the verdict is authoritative.
+	// ceiling by the floor alone at the declared rate if all nodes share one channel.
 	r := Compile(intentv1alpha1.CommunicationIntentSpec{
 		Region:               "US",
 		ApprovedModemPresets: []string{"LONG_SLOW"},
@@ -159,6 +159,32 @@ func TestCompileAirtimeOverBudget(t *testing.T) {
 	assert.False(t, r.Airtime.WithinBudget)
 	assert.Equal(t, intentv1alpha1.ReasonOverBudget, r.Airtime.Reason)
 	assert.Positive(t, r.Airtime.PredictedUtilizationPercent)
+	assert.NotContains(t, r.Airtime.Message, "for certain")
+	assert.Contains(t, r.Airtime.Message, "if all nodes share one channel")
+}
+
+func TestCompileAirtimeHourlyDefaultFleetWithinBudget(t *testing.T) {
+	// 64 nodes on LONG_FAST at 1 message per hour per node with 40-byte payloads
+	// reports ~1.2% (rounds to 1%) and WithinBudget.
+	nodes := make([]intentv1alpha1.NodeTarget, 64)
+	for i := range nodes {
+		nodes[i] = intentv1alpha1.NodeTarget{
+			Name:       "node-" + string(rune('a'+i/26)) + string(rune('a'+i%26)),
+			Connection: tcp("10.0.0.1"),
+		}
+	}
+	r := Compile(intentv1alpha1.CommunicationIntentSpec{
+		Region:               "US",
+		ApprovedModemPresets: []string{"LONG_FAST"},
+		ExpectedTraffic:      &intentv1alpha1.ExpectedTraffic{MessagesPerHourPerNode: 1, PayloadBytes: 40},
+		Nodes:                nodes,
+	})
+	require.True(t, r.Feasible, r.Message)
+	require.True(t, r.Airtime.Evaluated)
+	assert.True(t, r.Airtime.WithinBudget)
+	assert.Equal(t, intentv1alpha1.ReasonWithinBudget, r.Airtime.Reason)
+	assert.Equal(t, 1, r.Airtime.PredictedUtilizationPercent)
+	assert.Contains(t, r.Airtime.Message, "1.2%")
 }
 
 func TestCompileAirtimeDefaultsPayload(t *testing.T) {

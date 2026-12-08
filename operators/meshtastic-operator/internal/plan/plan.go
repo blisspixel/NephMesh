@@ -66,9 +66,10 @@ type Output struct {
 // AirtimeOutput is the fleet airtime verdict. When Evaluated is false the intent
 // declared no expectedTraffic (or the estimate could not be made) and
 // WithinBudget is nil, which JSON encodes as null. When Evaluated is true,
-// PredictedUtilizationPercent is a conservative floor (mesh rebroadcast ignored),
-// so WithinBudget false is authoritative and true is advisory. A client must
-// read Evaluated first: null is not an over-budget verdict.
+// PredictedUtilizationPercent is a conservative floor at the declared rate if
+// all nodes share one channel (mesh rebroadcast ignored), so WithinBudget false
+// holds under those assumptions and true is advisory. A client must read
+// Evaluated first: null is not an over-budget verdict.
 type AirtimeOutput struct {
 	Evaluated bool `json:"evaluated"`
 	// WithinBudget is nil when airtime was not evaluated. The field is always

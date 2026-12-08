@@ -83,7 +83,9 @@ type Situation struct {
 	CurrentPreset   string
 	Region          string
 	ApprovedPresets []string
-	// ChannelCeilingPercent is the recommended occupancy ceiling for the band.
+	// ChannelCeilingPercent is the recommended channel-utilization guideline
+	// for a single LoRa channel (device channelUtilization, not whole-band
+	// occupancy).
 	ChannelCeilingPercent float64
 }
 
@@ -116,8 +118,8 @@ func buildPrompt(s Situation) string {
 	if s.Band.BinCount == 0 {
 		b.WriteString("  the sweep did not cover this band (no data).\n")
 	} else {
-		fmt.Fprintf(&b, "  occupancy %.1f%% (recommended ceiling %.0f%%), noise floor %.1f dB, peak %.1f dB at %.3f MHz.\n",
-			s.Band.OccupancyPercent, s.ChannelCeilingPercent, s.Band.NoiseFloorDB, s.Band.MaxDB, s.Band.PeakFreqHz/1e6)
+		fmt.Fprintf(&b, "  band occupancy %.1f%% (fraction of frequency-time cells above threshold across the whole band), noise floor %.1f dB, peak %.1f dB at %.3f MHz.\n",
+			s.Band.OccupancyPercent, s.Band.NoiseFloorDB, s.Band.MaxDB, s.Band.PeakFreqHz/1e6)
 	}
 	if len(s.Emissions) == 0 {
 		b.WriteString("Classified emissions: none detected.\n")
@@ -130,6 +132,10 @@ func buildPrompt(s Situation) string {
 	}
 	fmt.Fprintf(&b, "Current modem preset: %s. Region: %s. Approved presets: %s.\n",
 		s.CurrentPreset, s.Region, strings.Join(s.ApprovedPresets, ", "))
+	if s.ChannelCeilingPercent > 0 {
+		fmt.Fprintf(&b, "Single-channel LoRa utilization guideline: <= %.0f%% (applies to one LoRa channel's device channelUtilization, not whole-band occupancy).\n",
+			s.ChannelCeilingPercent)
+	}
 	b.WriteString("\nRecommend one action. Reply with JSON only:\n")
 	b.WriteString(`{"action":"hold|change_preset|investigate","targetPreset":"<an approved preset, only if action is change_preset>","rationale":"<one or two sentences>","confidence":"low|medium|high"}`)
 	return b.String()

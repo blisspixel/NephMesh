@@ -59,6 +59,7 @@ var specFieldSchema = objectSchema(map[string]*fieldSchema{
 	})),
 	"expectedTraffic": objectSchema(map[string]*fieldSchema{
 		"messagesPerMinutePerNode": scalarSchema,
+		"messagesPerHourPerNode":   scalarSchema,
 		"payloadBytes":             scalarSchema,
 	}),
 	"nodes": arraySchema(objectSchema(map[string]*fieldSchema{

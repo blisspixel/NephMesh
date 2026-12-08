@@ -152,10 +152,19 @@ spec:
                   cannot make: it sees one radio, never the shared channel. Omit it and airtime
                   is reported as not evaluated rather than guessed.
                 properties:
+                  messagesPerHourPerNode:
+                    description: |-
+                      messagesPerHourPerNode is the application messages each node originates per
+                      hour, for low-rate fleets (such as firmware-default telemetry and position
+                      intervals below 1 message/minute). Mutually exclusive with
+                      messagesPerMinutePerNode.
+                    maximum: 36000
+                    minimum: 1
+                    type: integer
                   messagesPerMinutePerNode:
                     description: |-
                       messagesPerMinutePerNode is the application messages each node originates per
-                      minute. The estimate assumes every node offers this load.
+                      minute. Mutually exclusive with messagesPerHourPerNode.
                     maximum: 600
                     minimum: 1
                     type: integer
@@ -167,9 +176,11 @@ spec:
                     maximum: 237
                     minimum: 1
                     type: integer
-                required:
-                - messagesPerMinutePerNode
                 type: object
+                x-kubernetes-validations:
+                - message: expectedTraffic must set exactly one of messagesPerMinutePerNode
+                    or messagesPerHourPerNode
+                  rule: has(self.messagesPerMinutePerNode) != has(self.messagesPerHourPerNode)
               nodes:
                 description: |-
                   nodes are the target devices this intent renders to. Keyed by name so two

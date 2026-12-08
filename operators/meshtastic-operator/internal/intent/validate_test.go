@@ -111,6 +111,15 @@ func TestCompileRefusesCRDAndDeviceViolations(t *testing.T) {
 		{"traffic above max", intentv1alpha1.ReasonMessagesPerMinuteOutOfRange, func(s *intentv1alpha1.CommunicationIntentSpec) {
 			s.ExpectedTraffic = &intentv1alpha1.ExpectedTraffic{MessagesPerMinutePerNode: 601}
 		}},
+		{"hourly traffic negative", intentv1alpha1.ReasonMessagesPerHourOutOfRange, func(s *intentv1alpha1.CommunicationIntentSpec) {
+			s.ExpectedTraffic = &intentv1alpha1.ExpectedTraffic{MessagesPerHourPerNode: -1}
+		}},
+		{"hourly traffic above max", intentv1alpha1.ReasonMessagesPerHourOutOfRange, func(s *intentv1alpha1.CommunicationIntentSpec) {
+			s.ExpectedTraffic = &intentv1alpha1.ExpectedTraffic{MessagesPerHourPerNode: 36001}
+		}},
+		{"conflicting traffic rates", intentv1alpha1.ReasonConflictingTrafficRates, func(s *intentv1alpha1.CommunicationIntentSpec) {
+			s.ExpectedTraffic = &intentv1alpha1.ExpectedTraffic{MessagesPerMinutePerNode: 1, MessagesPerHourPerNode: 60}
+		}},
 		{"payload above max", intentv1alpha1.ReasonPayloadBytesOutOfRange, func(s *intentv1alpha1.CommunicationIntentSpec) {
 			s.ExpectedTraffic = &intentv1alpha1.ExpectedTraffic{MessagesPerMinutePerNode: 5, PayloadBytes: 500}
 		}},
@@ -224,4 +233,8 @@ func TestCompileAcceptsKnownRegionRoleAndBounds(t *testing.T) {
 		Dest:       "!6e000001",
 	}}
 	require.True(t, Compile(gw).Feasible)
+
+	hourly := baseSpec()
+	hourly.ExpectedTraffic = &intentv1alpha1.ExpectedTraffic{MessagesPerHourPerNode: 36000, PayloadBytes: 40}
+	require.True(t, Compile(hourly).Feasible)
 }

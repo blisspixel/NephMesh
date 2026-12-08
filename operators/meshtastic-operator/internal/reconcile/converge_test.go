@@ -19,6 +19,7 @@ package reconcile
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -304,6 +305,56 @@ func TestMissingChannelSetDoesNotApply(t *testing.T) {
 	assert.False(t, out.Ready)
 	assert.True(t, out.ChannelsUnobserved)
 	assert.Equal(t, ReconnectBackoff, out.Requeue)
+	assert.Equal(t, int32(1), out.UnobservedAttempts)
+}
+
+func TestChannelsUnobservedBacksOffAndCaps(t *testing.T) {
+	// Consecutive ChannelsUnobserved outcomes double from ReconnectBackoff (10s)
+	// up to DriftCheckInterval (5m) plus up to 10% jitter, and reset once channels
+	// become observable.
+	cases := []struct {
+		attempt int32
+		minWait time.Duration
+		maxWait time.Duration
+	}{
+		{1, 10 * time.Second, 10 * time.Second},
+		{2, 20 * time.Second, 22 * time.Second},
+		{3, 40 * time.Second, 44 * time.Second},
+		{4, 80 * time.Second, 88 * time.Second},
+		{5, 160 * time.Second, 176 * time.Second},
+		{6, DriftCheckInterval, DriftCheckInterval + DriftCheckInterval/10},
+		{10, DriftCheckInterval, DriftCheckInterval + DriftCheckInterval/10},
+	}
+	dev := stubClient{live: desiredUS()}
+	state := State{}
+	for _, tc := range cases {
+		if tc.attempt == 10 {
+			state = State{UnobservedAttempts: tc.attempt - 1}
+		}
+		out, err := Converge(context.Background(), dev, desiredUS(), DesiredChannels{}, "", state)
+		require.NoError(t, err)
+		assert.True(t, out.ChannelsUnobserved)
+		assert.Equal(t, tc.attempt, out.UnobservedAttempts)
+		assert.GreaterOrEqual(t, out.Requeue, tc.minWait)
+		assert.LessOrEqual(t, out.Requeue, tc.maxWait)
+		state = out.NextState()
+	}
+
+	// Once channels are observed, UnobservedAttempts resets to 0.
+	observedDev := device.NewFake(desiredUS(), 0)
+	out, err := Converge(context.Background(), observedDev, desiredUS(), DesiredChannels{}, "", state)
+	require.NoError(t, err)
+	assert.True(t, out.Ready)
+	assert.False(t, out.ChannelsUnobserved)
+	assert.Zero(t, out.UnobservedAttempts)
+
+	// Deterministic jitter helper check and elapsed-time derivation.
+	assert.Equal(t, 20*time.Second, unobservedBackoffWithJitter(2, 0.0))
+	assert.Equal(t, 22*time.Second, unobservedBackoffWithJitter(2, 1.0))
+	assert.Equal(t, int32(0), UnobservedAttemptsFromElapsed(-time.Second))
+	assert.Equal(t, int32(1), UnobservedAttemptsFromElapsed(5*time.Second))
+	assert.Equal(t, int32(2), UnobservedAttemptsFromElapsed(15*time.Second))
+	assert.GreaterOrEqual(t, UnobservedAttemptsFromElapsed(10*time.Minute), int32(6))
 }
 
 func TestAlreadyConvergedIsReadyWithoutApply(t *testing.T) {

@@ -49,9 +49,12 @@ recommendation: hold (confidence medium)
   so. The wideband emission could be a false positive or transient.
 ```
 
-That is the correct, honest call for a single ambiguous reading: it noted the
-occupancy over the ceiling, referenced the classified wideband emission, treated
-it skeptically, and held.
+That was a real captured run from an earlier prompt that printed the 25%
+single-channel guideline beside whole-band occupancy. The current `advise`
+prompt labels band occupancy as the fraction of frequency-time cells across the
+whole band and lists the 25% guideline separately as a single-LoRa-channel
+`channelUtilization` reference so a quiet band is not compared against a
+single-channel ceiling.
 
 Edge-resident model (a tiny local model on the sensor host, the only size that
 fits alongside the SDR in shared memory):
