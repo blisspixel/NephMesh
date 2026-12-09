@@ -27,7 +27,7 @@ WORKDIR /src/operators/meshtastic-operator
 RUN CGO_ENABLED=0 GOARCH="$TARGETARCH" go build -trimpath -buildvcs=false -o /out/meshtastic-operator ./cmd
 
 # The CLI needs Python <3.15. Only the build stage needs pip.
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS runtime
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS runtime
 RUN apk upgrade --no-cache && apk add --no-cache python3=3.14.10-r2
 
 FROM runtime AS cli
