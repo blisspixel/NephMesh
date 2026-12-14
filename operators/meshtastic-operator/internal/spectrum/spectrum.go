@@ -125,6 +125,12 @@ type BandStats struct {
 // failing the whole capture. It errors only if a non-empty input yields no bins,
 // which means the input was not a sweep at all.
 func ParseSweep(r io.Reader) ([]Bin, error) {
+	return ParseSweepAtWidth(r, 0)
+}
+
+// ParseSweepAtWidth rejects sweep rows with a different bin width when the
+// report declares a measurement grid. Zero keeps general parsing permissive.
+func ParseSweepAtWidth(r io.Reader, width float64) ([]Bin, error) {
 	cr := csv.NewReader(r)
 	cr.TrimLeadingSpace = true
 	cr.FieldsPerRecord = -1 // rows have variable bin counts
@@ -153,6 +159,9 @@ func ParseSweep(r io.Reader) ([]Bin, error) {
 		bw, err3 := parseFloat(rec[4])
 		if err1 != nil || err3 != nil || !isFinite(low) || !isFinite(bw) {
 			continue
+		}
+		if width != 0 && bw != width {
+			return nil, fmt.Errorf("unexpected sweep bin width %g Hz", bw)
 		}
 		for j := 6; j < len(rec); j++ {
 			p, err := parseFloat(rec[j])

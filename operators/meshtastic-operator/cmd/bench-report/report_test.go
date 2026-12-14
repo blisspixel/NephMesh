@@ -30,8 +30,11 @@ func TestReplay(t *testing.T) {
 	demo := "../../../../demo/closed-loop"
 	for _, tc := range []struct{ name, file, old, replacement, want string }{
 		{name: "complete"},
+		{"wrong declaration", "intent.json", "902500000", "903500000", "902687500"},
+		{"adjacent signal", "after.csv", "-20, -91", "-91, -20", "peak"},
+		{"wrong grid", "after.csv", "1000000, 20", "500000, 20", "width"},
 		{"invalid plan", "intent.json", "LONG_FAST", "UNSUPPORTED", "intent"},
-		{"ambiguous peak", "after.csv", "-91, -20", "-20, -20", "peak"},
+		{"ambiguous peak", "after.csv", "-20, -91", "-20, -20", "peak"},
 		{"weak changed peak", "after.csv", "-20", "-75", "threshold"},
 		{"missing peak coverage", "after.csv", "902000000", "920000000", "coverage"},
 		{"malformed sweep", "after.csv", "1000000, 20", "oops, 20", "sweep"},
@@ -39,7 +42,7 @@ func TestReplay(t *testing.T) {
 		{"wrong restore identity", "restored.yaml", "!00000001", "!00000002", "identity"},
 		{"out-of-range telemetry", "after.yaml", "3.0", "101", "utilization"},
 		{"absent sweep", "after.csv", "", "", "coverage"},
-		{"unchanged peak", "after.csv", "-91, -20, -91, -91, -91", "-91, -91, -91, -91, -20", "peak"},
+		{"unchanged peak", "after.csv", "-20, -91, -91, -91, -91", "-91, -91, -91, -91, -20", "peak"},
 		{"missing telemetry", "after.yaml", "channelUtilization", "absent", "utilization"},
 		{"flat telemetry", "after.yaml", "3.0", "1.0", "direction"},
 		{"wrong device", "after.yaml", "!00000001", "!00000002", "identity"},
@@ -87,4 +90,10 @@ func TestCommand(t *testing.T) {
 	require.Equal(t, 2, run(nil, io.Discard, io.Discard))
 	require.Equal(t, 2, run([]string{"unknown", dir}, io.Discard, io.Discard))
 	require.Equal(t, 1, run([]string{"complete", t.TempDir()}, io.Discard, io.Discard))
+}
+
+func TestBinEdge(t *testing.T) {
+	if containsSlot(902500000, 903000000) || containsSlot(903500000, 903000000) {
+		t.Fatal("ambiguous edge")
+	}
 }
