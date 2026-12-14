@@ -7,6 +7,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 ### Changed
 
 - Build the operator on Alpine 3.25 with Python 3.14.11-r0 and build-only pip 26.2.1-r1.
+- Update both Go modules and CI to Go 1.27.5 and golang.org/x/net v0.64.0 for the dependency audit.
 
 ## [0.3.2] - 2026-12-07
 
