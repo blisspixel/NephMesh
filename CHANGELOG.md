@@ -4,6 +4,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 
 ## [Unreleased]
 
+### Changed
+
+- Build the operator on Alpine 3.25 with Python 3.14.11-r0 and build-only pip 26.2.1-r1.
+
 ## [0.3.2] - 2026-12-07
 
 ### Security
