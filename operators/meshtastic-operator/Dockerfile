@@ -18,7 +18,7 @@
 # Build context is the repo root so the sibling api module resolves through the
 # go.mod replace directive.
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
 ARG TARGETARCH
 WORKDIR /src
 COPY api/ api/
@@ -27,12 +27,12 @@ WORKDIR /src/operators/meshtastic-operator
 RUN CGO_ENABLED=0 GOARCH="$TARGETARCH" go build -trimpath -buildvcs=false -o /out/meshtastic-operator ./cmd
 
 # The CLI needs Python <3.15. Only the build stage needs pip.
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS runtime
-RUN apk upgrade --no-cache && apk add --no-cache python3=3.14.10-r2
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS runtime
+RUN apk upgrade --no-cache && apk add --no-cache python3=3.14.11-r0
 
 FROM runtime AS cli
 COPY operators/meshtastic-operator/requirements.txt /tmp/requirements.txt
-RUN apk add --no-cache py3-pip=26.1.2-r1 \
+RUN apk add --no-cache py3-pip=26.2.1-r1 \
     && python3 -m venv --without-pip /opt/cli \
     && pip --python /opt/cli install --no-cache-dir --require-hashes -r /tmp/requirements.txt
 
