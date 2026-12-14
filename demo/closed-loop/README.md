@@ -17,9 +17,20 @@ The checked-in inputs are **synthetic**. CI exercises the report and failure pat
 
 ```text
 before LONG_FAST: 559.1 ms/40-byte frame, 1.00% channel utilization, peak -20.0 dB at 906.500 MHz
-after LONG_MODERATE: 1642.5 ms/40-byte frame, 3.00% channel utilization, peak -20.0 dB at 903.500 MHz
-Three witnesses agree. Starting preset verified on the same radio.
+after LONG_MODERATE: 1642.5 ms/40-byte frame, 3.00% channel utilization, peak -20.0 dB at 902.500 MHz
+Predicted slots match sweep peaks. Packet reception is unverified. Starting preset verified on the same radio.
 ```
+
+The replay models automatic US slots with a blank primary name. The
+[firmware calculation](https://github.com/meshtastic/firmware/blob/738cf607f4b28bcc9d2253948876c4c5fef9d7c7/src/mesh/RadioInterface.cpp#L1455-L1471)
+predicts 906.875 MHz for LongFast and 902.6875 MHz for LongMod. Their
+1 MHz bins center on 906.5 and 902.5 MHz. Set `primaryChannelName` in the
+intent for a custom name. Declare the bin centers and minimum peak power
+before capture. A prediction at either edge is ambiguous and fails the check.
+
+The historical transcript below records a 903.5 MHz peak. Keep it as an
+unattributed observation. Only independently timed reception can identify
+traffic in an occupied bin. The physical comparison remains open in #47.
 
 ## Capture on an owned bench
 

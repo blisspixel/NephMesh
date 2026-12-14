@@ -77,7 +77,7 @@ func report(dir, stage string, w io.Writer) error {
 	if a.utilization == b.utilization || (a.airtimeMS > b.airtimeMS) != (a.utilization > b.utilization) {
 		return errors.New("model and utilization did not change in the same direction")
 	}
-	_, err = fmt.Fprintln(w, "Three witnesses agree. Starting preset verified on the same radio.")
+	_, err = fmt.Fprintln(w, "Predicted slots match sweep peaks. Packet reception is unverified. Starting preset verified on the same radio.")
 	return err
 }
 
