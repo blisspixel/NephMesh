@@ -20,7 +20,7 @@
 # digest pin; the demo builds it locally and loads it into the cluster.
 
 # meshtastic 2.7.11 requires Python <3.15, so 3.14 is the newest release this image can use.
-FROM python:3.14.10-slim
+FROM python:3.14.11-slim
 
 ARG MESHTASTIC_VERSION=2.7.11
 ARG PYYAML_VERSION=6.0.4
