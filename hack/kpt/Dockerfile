@@ -17,7 +17,7 @@
 # kpt here means local Windows or macOS runs and CI render the packages with
 # the exact same toolchain. Base is docker:cli (Alpine with the docker CLI).
 
-FROM docker:29.10.1-cli
+FROM docker:29.10.2-cli
 
 ARG KPT_VERSION=v1.0.0-beta.67
 ARG KPT_SHA256=5769ef31efb5a18a1b94e1e766443c685aabd72f9f52bfc83079e1f4b1c3d532
