@@ -57,6 +57,11 @@ updates:
       interval: daily
     groups:
       operator-minor-and-patch:
+        # The CLI sets upper bounds for these two transitive requirements.
+        # Update them separately so conflicts cannot block the rest (#93).
+        exclude-patterns:
+          - "tabulate"
+          - "wcwidth"
         update-types:
           - minor
           - patch
