@@ -1,33 +1,11 @@
 ---
 name: meshtoad-bench
-description: Run or interpret the MeshToad plus handheld LoRa bench. Use when the user has a CH341 meshtasticd gateway on a Linux USB host and a USB handheld, or asks about the two-radio RF proof.
+description: Interpret a synthetic radio bench report and explain which separate live steps require operator approval.
 license: Apache-2.0
 ---
 
 # MeshToad plus handheld bench
 
-## Lab rules (do not invent addresses)
+Start with the synthetic example in demo/closed-loop/README.md. From a matching checkout with Python 3 and an already verified bench-report on PATH, use `sh demo/closed-loop/run.sh --replay demo/closed-loop/testdata/replay`. If prerequisites are missing, explain the limitation and stop. This fixture illustrates the analysis only. It cannot establish packet delivery or actual device state.
 
-- MeshToad-class radio is USB `1a86:5512` on the Linux USB host, not a COM port.
-- `meshtasticd` API on **127.0.0.1:4403 only**.
-- From the dev PC: `ssh -N -L 14403:127.0.0.1:4403 "$SENSOR_SSH"`
-- Handheld serial is `$COM_PORT`. Never commit hostnames, IPs, or node ids.
-- The USB host may run a local LLM. Do not reboot it, stop that service, prune Docker, or bind the LLM port.
-
-## Replay
-
-```sh
-export SENSOR_SSH="user@linux-usb-host"
-export COM_PORT="COMn"
-export EXPORTER="python operators/meshtastic-operator/hack/mesh-export.py"
-export RECONCILE_DEMO="reconcile-demo"
-sh demo/meshtoad-gateway/run.sh
-```
-
-`DO_CHANNELS=1` is optional and destructive on the gateway only.
-
-## Writes
-
-Any `-role`, `-region`, or channel apply reboots the radio. Pass `-region US` with sparse flags so the canned MEDIUM_SLOW demo intent is not used. Restore after a destructive check.
-
-See `demo/meshtoad-gateway/README.md` and `docs/plans/meshtoad-gateway-bench.md`.
+See demo/meshtoad-gateway/README.md in the matching checkout. Observation connects to both devices. It requires permission and the explicit --observe mode. Stop at the report. Never promote observation to RF transmission or channel changes. Before any live request, show the endpoints, payload, affected slot, possible reboot, persistence and recovery plan to the operator. Leave transmission and configuration to the operator. Never publish identifiers or keys.

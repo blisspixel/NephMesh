@@ -6,14 +6,16 @@ keeping it matched. It runs the operator's real reconcile loop (the same
 `Converge` state machine and CLI-backed device client the controller uses)
 against a simulated radio running real Meshtastic firmware, no RF and no board.
 
+Without a mode, the script uses the [synthetic replay](../closed-loop/README.md) with an already installed bench-report and Python 3. Simulation requires separate approval. It creates and starts a cached container, binds loopback port 14403 and removes only its own container ID on exit. A conflict fails without taking over the port. A hard kill can prevent cleanup. Review the reported ID before any manual intervention.
+
 ## What it shows
 
 - The operator reads the device, computes the drift between the declared intent
   and the live config, applies only what changed, reboots the radio, and
   re-verifies to `Ready`.
-- The declared intent includes a **secure private channel**: its pre-shared key
-  is applied through a distinct path, kept off the command line, and confirmed by
-  comparing key hashes, never the key itself.
+- The declared intent includes a **secure private channel**: its public demonstration key
+  appears in the example arguments. Never substitute a private key. The verification
+  step compares key hashes.
 - Running it a second time is a no-op: the device is already in the declared
   state, so nothing is written. That idempotence is the whole point of a
   reconcile loop, not a one-shot push.
@@ -33,7 +35,9 @@ From the operator module directory:
 
 ```sh
 cd operators/meshtastic-operator
-sh ../../demo/operator/run.sh
+# Use an independently verified, cached image digest.
+export NEPHMESH_SIM_IMAGE="meshtastic/meshtasticd@sha256:<verified-digest>"
+sh ../../demo/operator/run.sh --simulate
 ```
 
 ## Expected output

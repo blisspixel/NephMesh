@@ -18,6 +18,8 @@ agent-plugin/
 `operators/meshtastic-operator/cmd/nephmesh-mcp`. The tools stay report-only:
 `plan_intent` and `sense_spectrum` do not write to a radio.
 
+The two demo skills default to the synthetic closed-loop fixture. Real devices, transmission, reconfiguration and container lifecycle are separate operator choices. The MCP tools do not authorize those operations.
+
 Point a compatible client at this directory. Client-specific install, trust,
 and UX stay with the client. The agent is never the live reconcile loop
 (ADR 0002).

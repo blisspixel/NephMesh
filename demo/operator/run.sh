@@ -25,11 +25,35 @@
 # NEPHMESH_PY if they are not `meshtastic` and `python` on your PATH.
 #
 # Run from the operator module directory:
-#     sh ../../demo/operator/run.sh
+#     sh ../../demo/operator/run.sh --simulate
 set -eu
 
+umask 077
+if [ "$#" -gt 1 ]; then
+    echo "Choose exactly one demo mode" >&2
+    exit 2
+fi
+mode=${1:---replay}
+if [ "$mode" = --replay ]; then
+    here=$(CDPATH= cd -- "$(dirname -- "$0")/../closed-loop" && pwd)
+    exec sh "$here/run.sh" --replay "$here/testdata/replay"
+fi
+if [ "$mode" != --simulate ]; then
+    echo "Choose --replay or --simulate" >&2
+    exit 2
+fi
 HOST=127.0.0.1:14403
-IMAGE=meshtastic/meshtasticd:beta-debian
+IMAGE=${NEPHMESH_SIM_IMAGE:-}
+digest=${IMAGE#meshtastic/meshtasticd@sha256:}
+case "$digest" in
+    *[!0-9a-f]*|'') echo "Expected a pinned simulator digest" >&2; exit 2 ;;
+esac
+if [ "$IMAGE" = "$digest" ] || [ "${#digest}" -ne 64 ]; then
+    echo "Use meshtastic/meshtasticd@sha256: plus 64 lowercase hex digits" >&2
+    exit 2
+fi
+# Keep compilation offline. Missing local dependencies stop the demo.
+export GOPROXY=off GOTOOLCHAIN=local
 PY="${NEPHMESH_PY:-python}"
 CLI="${MESH_BIN:-meshtastic}"
 EXPORTER="$PY hack/mesh-export.py"
@@ -38,15 +62,36 @@ APPLIER="$PY hack/mesh-apply.py"
 # Git Bash rewrites in-container paths (--fsdir=/var/...) unless this is set.
 export MSYS_NO_PATHCONV=1
 
-cleanup() { docker rm -f nephmesh-demo >/dev/null 2>&1 || true; }
+# A remote daemon would bind its own loopback port while the reconciler
+# talks to this machine. Refuse that split before creating anything.
+endpoint=${DOCKER_HOST:-}
+if [ -n "${DOCKER_CONTEXT:-}" ] || [ -z "$endpoint" ]; then
+    endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
+fi
+case "$endpoint" in
+    unix:///*|npipe:///*) ;;
+    *) echo "Simulation needs a local Docker socket" >&2; exit 2 ;;
+esac
+# Docker assigns a unique name. Never reclaim another run's container.
+cid=$(docker create --pull=never --restart=unless-stopped -p 127.0.0.1:14403:4403 "$IMAGE" \
+  meshtasticd --sim --fsdir=/var/lib/meshtasticd --port=4403)
+case "$cid" in *[!0-9a-f]*|'') echo "Invalid container identity" >&2; exit 1 ;; esac
+[ "${#cid}" -eq 64 ] || { echo "Expected a full container ID" >&2; exit 1; }
+cleanup() {
+    result=$?
+    trap - EXIT
+    if docker rm -f "$cid" >/dev/null; then
+        printf '{"mode":"simulate","exit":%s,"cleanup":"removed"}\n' "$result" >&2
+    else
+        printf '{"mode":"simulate","exit":%s,"cleanup":"failed","container":"%s"}\n' "$result" "$cid" >&2
+        exit 1
+    fi
+    exit "$result"
+}
 trap cleanup EXIT
-
-echo "== bringing up a simulated Meshtastic radio (real firmware, no RF) =="
-cleanup
-# --restart=always matters: applying config reboots meshtasticd, which exits, and
-# the container must bring it back for the loop to re-verify.
-docker run -d --name nephmesh-demo --restart=always -p 127.0.0.1:14403:4403 "$IMAGE" \
-  meshtasticd --sim --fsdir=/var/lib/meshtasticd --port=4403 >/dev/null
+trap 'exit 130' INT
+trap 'exit 143' TERM
+docker start "$cid" >/dev/null
 printf "waiting for the device API"
 i=0
 ready=0
