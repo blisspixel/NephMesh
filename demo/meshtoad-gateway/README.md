@@ -1,6 +1,6 @@
 # MeshToad gateway bench
 
-A scripted replay of a two-radio bench: the operator observes a Linux-native
+The default is the [synthetic fixture replay](../closed-loop/README.md) using a prebuilt bench-report and Python 3. It needs no hardware. Live modes operate a two-radio bench: the operator observes a Linux-native
 `meshtasticd` gateway (CH341 USB-SPI) and a USB handheld, then sends one
 application text each way over LoRa. Plan:
 [`docs/plans/meshtoad-gateway-bench.md`](../../docs/plans/meshtoad-gateway-bench.md).
@@ -33,11 +33,10 @@ export RECONCILE_DEMO="reconcile-demo"
 - `meshtastic` on PATH
 
 ```sh
-sh demo/meshtoad-gateway/run.sh
+sh demo/meshtoad-gateway/run.sh --observe
 ```
 
-Optional: `DO_CHANNELS=1` plus `APPLIER` set to `mesh-apply.py` applies a
-secondary channel on the gateway and deletes it. Off by default.
+Observation opens the device connections only. It sends no application texts. Separately confirm the two devices, test messages and permission to transmit before choosing `--transmit`. The independent `--transmit-and-channels` mode also applies and deletes gateway channel slot 1 and can reboot it. Use only on a disposable, owned test configuration with a verified empty slot, recovery plan and explicit approval for both actions. Set `APPLIER` to the reviewed applier. A failed operation can leave changes behind. The old environment toggle alone never enables channel changes.
 
 ## What a passing run shows
 

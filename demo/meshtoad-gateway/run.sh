@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Replays the MeshToad plus T-Deck bench: observe both radios, send one
+# Live modes operate the MeshToad plus T-Deck bench: observe both radios, send one
 # application text each way over LoRa, and optionally apply then restore a
 # secondary channel on the MeshToad. It is a hand-run script, not autonomy
 # and not a cluster install.
@@ -25,6 +25,29 @@
 #   sh demo/meshtoad-gateway/run.sh
 
 set -eu
+umask 077
+if [ "$#" -gt 1 ]; then
+    echo "Choose exactly one demo mode" >&2
+    exit 2
+fi
+mode=${1:---replay}
+if [ "$mode" = --replay ]; then
+    here=$(CDPATH= cd -- "$(dirname -- "$0")/../closed-loop" && pwd)
+    exec sh "$here/run.sh" --replay "$here/testdata/replay"
+fi
+case "$mode" in
+    --observe|--transmit) ;;  # transmit-ok: Explicit opt-in to existing application messages only.
+    --transmit-and-channels)  # transmit-ok: Separate selection also requires the reviewed applier.
+        if [ -z "${APPLIER:-}" ]; then
+            echo "Channel changes require an approved applier" >&2
+            exit 2
+        fi ;;
+    *) echo "Choose --replay, --observe, --transmit or --transmit-and-channels" >&2; exit 2 ;;  # transmit-ok: Usage message only.
+esac
+if [ "${DO_CHANNELS:-0}" != 0 ]; then
+    echo "DO_CHANNELS is retired. Review the explicit modes." >&2
+    exit 2
+fi
 
 MESH_HOST="${MESH_HOST:-127.0.0.1:14403}"
 COM_PORT="${COM_PORT:?set COM_PORT to the handheld serial device}"
@@ -32,7 +55,6 @@ MESH_CLI="${MESH_CLI:-meshtastic}"
 RECONCILE_DEMO="${RECONCILE_DEMO:-reconcile-demo}"
 EXPORTER="${EXPORTER:?set EXPORTER to the argv of the config exporter, e.g. python operators/meshtastic-operator/hack/mesh-export.py}"
 APPLIER="${APPLIER:-}"
-DO_CHANNELS="${DO_CHANNELS:-0}"
 MSG_OUT="${MSG_OUT:-nephmesh-phase2-gate}"
 MSG_BACK="${MSG_BACK:-nephmesh-phase2-return}"
 
@@ -56,7 +78,7 @@ listen_until() { # host_or_port flag value message logfile seconds
     _pid=$!
     _n=0
     while [ "$_n" -lt "$_secs" ]; do
-        if grep -F "$_want" "$_log" >/dev/null 2>&1; then
+        if grep -F -e "$_want" "$_log" >/dev/null 2>&1; then
             kill "$_pid" >/dev/null 2>&1 || true
             wait "$_pid" >/dev/null 2>&1 || true
             return 0
@@ -77,9 +99,12 @@ log "OBSERVE: MeshToad at ${MESH_HOST}"
 log "OBSERVE: T-Deck at ${COM_PORT}"
 "$RECONCILE_DEMO" -serial "$COM_PORT" -exporter "$EXPORTER" -observe
 
-_work="${TMPDIR:-/tmp}/nephmesh-meshtoad-$$"
-mkdir -p "$_work"
-trap 'rm -rf "$_work"' EXIT
+if [ "$mode" = --observe ]; then
+    echo '{"mode":"observe","transmit":false,"channels":false}'
+    exit 0
+fi
+_work=$(mktemp -d "${TMPDIR:-/tmp}/nephmesh-meshtoad.XXXXXXXX")
+trap 'rm -f -- "$_work/listen-toad.log" "$_work/listen-tdeck.log" && rmdir -- "$_work"' EXIT
 
 log "RF: T-Deck -> MeshToad (${MSG_OUT})"
 listen_until --host "$MESH_HOST" "$MSG_OUT" "$_work/listen-toad.log" 40 &
@@ -103,15 +128,11 @@ if ! wait "$_lp"; then
 fi
 printf 'heard %s on T-Deck\n' "$MSG_BACK"
 
-if [ "$DO_CHANNELS" = "1" ]; then
-    if [ -z "$APPLIER" ]; then
-        printf 'DO_CHANNELS=1 needs APPLIER set to mesh-apply.py\n' >&2
-        exit 2
-    fi
+if [ "$mode" = --transmit-and-channels ]; then  # transmit-ok: Only the separate configuration mode can reach this branch.
     log "CHANNEL: apply relief on MeshToad, then delete it"
     "$RECONCILE_DEMO" -host "$MESH_HOST" -exporter "$EXPORTER" -applier "$APPLIER" \
         -region US -channel-name relief -channel-key "demo-relief-key!" -channel-index 1
     "$MESH_CLI" --host "$MESH_HOST" --ch-index 1 --ch-del
 fi
 
-log "done"
+printf '{"mode":"%s","result":"completed"}\n' "$mode"

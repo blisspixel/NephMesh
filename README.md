@@ -84,7 +84,7 @@ Held frozen: `CommunicationIntent` actuation, an enforceable `ChannelBudget`, a 
 | [Code quality standards](docs/CODE-QUALITY-STANDARDS.md) | The engineering bar (race, fuzzing, govulncheck, envtest, assume-breach tests), what is enforced, and honest gaps |
 | [Agent playbook](docs/agent-playbook.md) | Tool-agnostic commands and entry points for any coding agent or human |
 | [Agent plugin](agent-plugin/) | Agent Plugins 1.0 wrap: `plugin.json`, stdio MCP, skills (report-only) |
-| [MeshToad bench](demo/meshtoad-gateway/) | Two-radio LoRa replay: `meshtasticd` USB gateway plus a serial handheld |
+| [MeshToad bench](demo/meshtoad-gateway/) | Synthetic replay by default. Opt-in two-radio LoRa bench: `meshtasticd` USB gateway plus a serial handheld |
 | [Resilience harness](demo/resilience/) | Hardware-free MDR: control-plane independence and airtime-commons collapse |
 | [Closed-loop PoC](demo/closed-loop/) | Hand-run three-witness: sense, actuate, verify. Not autonomy |
 | [AGENTS.md](AGENTS.md) | Conventions for AI coding agents; the repo is agent-native from day one |
