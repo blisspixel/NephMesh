@@ -1,4 +1,4 @@
-# Keeps dependencies current with minimal churn. Grouped so a week's
+# Keeps dependencies current with minimal churn. Grouped so each day's
 # patch and minor bumps arrive as one reviewable PR per ecosystem, not
 # a swarm. Every update still runs the full CI gates before it can land.
 # Dependabot commits carry no DCO sign-off, so the dco gate exempts the
@@ -10,7 +10,7 @@ updates:
       - /api
       - /operators/meshtastic-operator
     schedule:
-      interval: weekly
+      interval: daily
     open-pull-requests-limit: 5
     groups:
       go-minor-and-patch:
@@ -23,7 +23,7 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: daily
     groups:
       actions:
         update-types:
@@ -42,6 +42,23 @@ updates:
       - dependency-name: python
         versions: [">=3.15"]
     schedule:
-      interval: weekly
+      interval: daily
+    groups:
+      docker-minor-and-patch:
+        update-types:
+          - minor
+          - patch
+    commit-message:
+      prefix: "deps"
+
+  - package-ecosystem: pip
+    directory: /operators/meshtastic-operator
+    schedule:
+      interval: daily
+    groups:
+      operator-minor-and-patch:
+        update-types:
+          - minor
+          - patch
     commit-message:
       prefix: "deps"
