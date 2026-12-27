@@ -6,7 +6,9 @@ keeping it matched. It runs the operator's real reconcile loop (the same
 `Converge` state machine and CLI-backed device client the controller uses)
 against a simulated radio running real Meshtastic firmware, no RF and no board.
 
-Without a mode, the script uses the [synthetic replay](../closed-loop/README.md) with an already installed bench-report and Python 3. Simulation requires separate approval. It creates and starts a cached container, binds loopback port 14403 and removes only its own container ID on exit. A conflict fails without taking over the port. A hard kill can prevent cleanup. Review the reported ID before any manual intervention.
+Without a mode, the script uses the [synthetic replay](../closed-loop/README.md) with an already installed bench-report and Python 3. Simulation requires separate approval. It pins the local Docker endpoint for the run, starts a cached container, binds loopback port 14403 and reconciles the simulated device twice. The simulator uses Docker's [unless-stopped policy](https://docs.docker.com/engine/containers/start-containers-automatically/) to survive firmware reboots.
+
+Before starting, the script prints a preview and a JSON line on stderr with the created container ID. On exit it asks Docker to [remove the owned container and its anonymous volumes](https://docs.docker.com/reference/cli/docker/container/rm/). The last JSON line records the simulation exit code and cleanup result separately. A cleanup failure makes the command fail even if the simulation succeeded. If creation fails there may be no ID or receipt. A hard kill can leave a restarting simulator. Check the recorded ID on the original daemon before manual cleanup. Never remove another container to free the port.
 
 ## What it shows
 
