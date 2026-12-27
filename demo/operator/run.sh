@@ -69,9 +69,13 @@ if [ -n "${DOCKER_CONTEXT:-}" ] || [ -z "$endpoint" ]; then
     endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
 fi
 case "$endpoint" in
-    unix:///*|npipe:///*) ;;
+    unix:///*|npipe:////./pipe/*) ;;
     *) echo "Simulation needs a local Docker socket" >&2; exit 2 ;;
 esac
+# The active context can change between create, start and cleanup.
+unset DOCKER_CONTEXT
+export DOCKER_HOST="$endpoint"
+printf '%s\n' 'Simulation will start a cached container on 127.0.0.1:14403, reconcile it twice and remove it with its anonymous volumes.' >&2
 # Docker assigns a unique name. Never reclaim another run's container.
 cid=$(docker create --pull=never --restart=unless-stopped -p 127.0.0.1:14403:4403 "$IMAGE" \
   meshtasticd --sim --fsdir=/var/lib/meshtasticd --port=4403)
@@ -80,7 +84,7 @@ case "$cid" in *[!0-9a-f]*|'') echo "Invalid container identity" >&2; exit 1 ;; 
 cleanup() {
     result=$?
     trap - EXIT
-    if docker rm -f "$cid" >/dev/null; then
+    if docker rm -fv "$cid" >/dev/null; then
         printf '{"mode":"simulate","exit":%s,"cleanup":"removed"}\n' "$result" >&2
     else
         printf '{"mode":"simulate","exit":%s,"cleanup":"failed","container":"%s"}\n' "$result" "$cid" >&2
@@ -91,6 +95,8 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
+printf '{"mode":"simulate","created":"%s"}\n' "$cid" >&2
 docker start "$cid" >/dev/null
 printf "waiting for the device API"
 i=0

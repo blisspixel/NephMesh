@@ -50,8 +50,11 @@ class Modes(unittest.TestCase):
             tool.write_text("""#!/bin/sh
 printf '%s %s\\n' "${0##*/}" "$*" >> "$LOG"
 case "${0##*/} $1" in
-    'docker context') echo unix:///var/run/docker.sock ;;
-    'docker create') echo "$CID" ;;
+    'docker context') echo "${CONTEXT_SOCKET:-unix:///var/run/docker.sock}" ;;
+    'docker '*)
+        [ -z "${DOCKER_CONTEXT:-}" ] || exit 20
+        [ "$DOCKER_HOST" = "${EXPECTED_SOCKET:-unix:///var/run/docker.sock}" ] || exit 21
+        if [ "$1" = create ]; then echo "$CID"; fi ;;
 esac
 if [ "$1" = "${FAIL_ON:-unused}" ]; then exit 9; fi
 """)
@@ -97,8 +100,18 @@ if [ "$1" = "${FAIL_ON:-unused}" ]; then exit 9; fi
             self.assertNotIn("docker rm", self.log.read_text())
             self.assertNotIn("docker start", self.log.read_text())
 
+    def test_context_is_resolved_once(self):
+        result = self.invoke("operator", "--simulate", DOCKER_CONTEXT="local",
+                             DOCKER_HOST="tcp://example.invalid")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.log.read_text().count("docker context"), 1)
+        self.log.unlink()
+        result = self.invoke("operator", "--simulate", CONTEXT_SOCKET="npipe:////server/pipe/docker_engine")
+        self.assertEqual(result.returncode, 2)
+        self.assertNotIn("docker create", self.log.read_text())
+
     def test_cleanup_only_owned_container(self):
-        for fail in ["start", "rm", "none"]:
+        for fail in ["start", "run", "rm", "none"]:
             result = self.invoke("operator", "--simulate", FAIL_ON=fail)
             self.assertEqual(result.returncode == 0, fail == "none", result.stderr)
             calls = self.log.read_text().splitlines()
@@ -106,8 +119,15 @@ if [ "$1" = "${FAIL_ON:-unused}" ]; then exit 9; fi
             self.assertIn(IMAGE, calls[1])
             self.assertNotIn("--name", calls[1])
             self.assertEqual(calls[2], f"docker start {CID}")
-            self.assertEqual(calls[-1], f"docker rm -f {CID}")
-            self.assertEqual(json.loads(result.stderr)["cleanup"], "failed" if fail == "rm" else "removed")
+            self.assertEqual(calls[-1], f"docker rm -fv {CID}")
+            preview, created, final = result.stderr.splitlines()
+            self.assertIn("127.0.0.1:14403", preview)
+            self.assertEqual(json.loads(created)["created"], CID)
+            receipt = json.loads(final)
+            self.assertEqual(receipt["cleanup"], "failed" if fail == "rm" else "removed")
+            self.assertEqual(receipt["exit"], 9 if fail in ("start", "run") else 0)
+            if fail == "rm":
+                self.assertEqual(receipt["container"], CID)
             self.log.unlink()
 
 
