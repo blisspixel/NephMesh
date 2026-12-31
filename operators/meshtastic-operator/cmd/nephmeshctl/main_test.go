@@ -65,6 +65,19 @@ func TestPlanTextFromStdin(t *testing.T) {
 	assert.NotContains(t, out.String(), "\x1b")
 }
 
+func TestPlanWithDevNullStdin(t *testing.T) {
+	stdin, err := os.Open(os.DevNull)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = stdin.Close() })
+	assert.False(t, isTerminal(stdin))
+
+	var out, errBuf bytes.Buffer
+	code := run([]string{"plan"}, stdin, &out, &errBuf)
+	assert.Equal(t, exitUsage, code)
+	assert.Contains(t, errBuf.String(), "no intent provided")
+	assert.NotContains(t, errBuf.String(), "stdin is a terminal")
+}
+
 func TestPlanInvalidFormat(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	code := run([]string{"plan", "-o", "xml"}, strings.NewReader(intentYAML), &out, &errBuf)

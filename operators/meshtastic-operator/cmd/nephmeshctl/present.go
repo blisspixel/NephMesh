@@ -27,6 +27,8 @@ import (
 	"runtime/debug"
 	"strings"
 
+	"golang.org/x/term"
+
 	"github.com/blisspixel/nephmesh/operators/meshtastic-operator/internal/buildinfo"
 )
 
@@ -55,18 +57,10 @@ examples:
 run 'nephmeshctl <command> -h' for flags
 `
 
-// isTerminal reports whether w is a character device (a terminal), not a pipe
-// or an in-memory buffer.
+// isTerminal reports whether w is a file connected to a terminal.
 func isTerminal(w any) bool {
 	f, ok := w.(*os.File)
-	if !ok || f == nil {
-		return false
-	}
-	st, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return st.Mode()&os.ModeCharDevice != 0
+	return ok && f != nil && term.IsTerminal(int(f.Fd()))
 }
 
 // allowColor is the NO_COLOR / TERM=dumb rule. Colour is off unless the output
